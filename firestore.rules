@@ -77,7 +77,10 @@ service cloud.firestore {
     match /sales/{id} {
       allow read: if invoiceReader() || isAdmin() || (active() && me().role == 'cashier'
         && resource.data.cashierUid == request.auth.uid);
-      allow create: if active();
+      allow create: if active() && request.resource.data.cashierUid == request.auth.uid
+        && (!('till' in request.resource.data)
+          || (request.resource.data.till == 'pharmacy' && !delivery())
+          || (request.resource.data.till == 'delivery' && (delivery() || isAdmin())));
       allow update, delete: if isAdmin();
       // Cashiers can report an action on their own saved invoice.
       allow update: if active() && me().role == 'cashier'
