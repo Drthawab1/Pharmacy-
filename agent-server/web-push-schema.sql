@@ -11,3 +11,16 @@ CREATE TRIGGER IF NOT EXISTS ronza_native_sale_event AFTER INSERT ON invoice_out
   INSERT OR IGNORE INTO ronza_native_sale(sale,no,cashier,total,created)
   VALUES(new.id,new.no,json_extract(new.payload,'$.cashier'),json_extract(new.payload,'$.total'),CAST((julianday(new.created)-2440587.5)*86400000 AS INTEGER));
 END;
+
+CREATE TABLE IF NOT EXISTS ronza_push_personal (
+  endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, digest TEXT UNIQUE NOT NULL,
+  wake_after INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ronza_device_pending ON ronza_push_job(endpoint,uid,created);
+CREATE TRIGGER IF NOT EXISTS ronza_personal_new_sale AFTER INSERT ON ronza_push_job BEGIN
+  UPDATE ronza_push_personal SET wake_after=0 WHERE endpoint=NEW.endpoint AND uid=NEW.uid;
+END;
+CREATE TRIGGER IF NOT EXISTS ronza_push_device_removed AFTER DELETE ON ronza_push_device BEGIN
+  DELETE FROM ronza_push_personal WHERE endpoint=OLD.endpoint AND uid=OLD.uid;
+  DELETE FROM ronza_push_job WHERE endpoint=OLD.endpoint AND uid=OLD.uid;
+END;

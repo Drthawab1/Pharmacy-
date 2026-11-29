@@ -1,3 +1,4 @@
+import {registerDevice,wakePersonalDevices} from "./personal-push.mjs";
 const utf=new TextEncoder();
 const pack=(...parts)=>Uint8Array.from(parts.flatMap(x=>Array.from(x)));
 const base=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");
@@ -36,7 +37,7 @@ export async function sendWebPush(env,sub,payload){
   const jwt=b64json({typ:"JWT",alg:"ES256"})+"."+b64json({aud:new URL(sub.endpoint).origin,exp:epoch()+3600,sub:"https://drthawab1.github.io/Pharmacy-/"});
   const sig=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signing,utf.encode(jwt));
   // Workers supports manual redirect handling. Never forward a signed push to another origin.
-  const res=await fetch(sub.endpoint,{method:"POST",redirect:"manual",headers:{Authorization:"vapid t="+jwt+"."+base(sig)+", k="+publicVapid(jwk),"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream",TTL:"86400",Urgency:"high"},body:await encryptedPush(sub,payload)});
+  const res=await fetch(sub.endpoint,{method:"POST",redirect:"manual",headers:{Authorization:"vapid t="+jwt+"."+base(sig)+", k="+publicVapid(jwk),"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream",TTL:"86400",Urgency:"high",...(payload.sync?{Topic:"ronza-inbox"}:{})},body:await encryptedPush(sub,payload)});
   return res.status;
 }
 export async function pushAction(env,input,uid){
@@ -47,8 +48,9 @@ export async function pushAction(env,input,uid){
     const {endpoint,keys}=input.subscription||{};
     if(typeof endpoint!=="string"||endpoint.length>2048||!allowed(endpoint)||!/^[A-Za-z0-9_-]{87}$/.test(keys?.p256dh)||!/^[A-Za-z0-9_-]{22}$/.test(keys?.auth))fail(400);
     await crypto.subtle.importKey("raw",unbase(keys.p256dh),{name:"ECDH",namedCurve:"P-256"},false,[]);
-    await db.prepare("INSERT INTO ronza_push_device(endpoint,uid,p256dh,auth,created) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth").bind(endpoint,uid,keys.p256dh,keys.auth,Date.now()).run();
-    return {registered:true};
+    const upsert=db.prepare("INSERT INTO ronza_push_device(endpoint,uid,p256dh,auth,created) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth").bind(endpoint,uid,keys.p256dh,keys.auth,Date.now());
+    await registerDevice(db,upsert,endpoint,uid,input.personalKey);
+    return {registered:true,personal:input.personalKey!==undefined};
   }
   if(typeof input.endpoint!=="string")fail(400);
   const row=await db.prepare("SELECT * FROM ronza_push_device WHERE uid=? AND endpoint=?").bind(uid,input.endpoint).first();
@@ -68,7 +70,8 @@ export async function pushAction(env,input,uid){
 export async function sendPendingWebPush(env){
   if(!env.RONZA_WEB_PUSH_JWK)return;
   const db=env.DB,now=Date.now();
-  const {results}=await db.prepare("SELECT j.*,d.p256dh,d.auth FROM ronza_push_job j JOIN ronza_push_device d ON j.endpoint=d.endpoint AND j.uid=d.uid WHERE j.due<=? AND j.created>=? ORDER BY j.created LIMIT 10").bind(now,now-86400000).all();
+  await wakePersonalDevices(env,sendWebPush,now);
+  const {results}=await db.prepare("SELECT j.*,d.p256dh,d.auth FROM ronza_push_job j JOIN ronza_push_device d ON j.endpoint=d.endpoint AND j.uid=d.uid WHERE j.due<=? AND j.created>=? AND NOT EXISTS (SELECT 1 FROM ronza_push_personal p WHERE p.endpoint=j.endpoint AND p.uid=j.uid) ORDER BY j.created LIMIT 10").bind(now,now-86400000).all();
   for(const j of results){
     const claim=await db.prepare("UPDATE ronza_push_job SET due=?,attempts=attempts+1 WHERE sale=? AND endpoint=? AND due=?").bind(now+90000,j.sale,j.endpoint,j.due).run();if(!claim.meta.changes)continue;
     let status=503;
@@ -77,7 +80,7 @@ export async function sendPendingWebPush(env){
     if(status>=200&&status<300||status===404||status===410)await db.prepare("DELETE FROM ronza_push_job WHERE sale=? AND endpoint=?").bind(j.sale,j.endpoint).run();
     else await db.prepare("UPDATE ronza_push_job SET due=? WHERE sale=? AND endpoint=?").bind(now+Math.min(1800000,30000*2**Math.min(j.attempts,6)),j.sale,j.endpoint).run();
   }
-  await db.prepare("DELETE FROM ronza_push_job WHERE created<?").bind(now-86400000).run();
+  await db.prepare("DELETE FROM ronza_push_job WHERE created<? AND NOT EXISTS (SELECT 1 FROM ronza_push_personal p WHERE p.endpoint=ronza_push_job.endpoint AND p.uid=ronza_push_job.uid)").bind(now-86400000).run();
 }
 
 // Native Android registers its FCM device with the cashier's existing session.

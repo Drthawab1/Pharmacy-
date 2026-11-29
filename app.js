@@ -1,4 +1,4 @@
-import {salesAlerts,markPushOwner,stopSalesAlerts} from "./sale-alerts.js";
+import {salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts} from "./sale-alerts.js";
 import {packSize, stockAfter, stockLabel, scopedCategory, gedoCandidate} from "./till-units.js";
 import {activePrice, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
@@ -272,7 +272,7 @@ function showApp() {
   ${isAdmin() ? `<button class="btn sec sm" id="bell"></button>` : ""}<button class="btn sec sm" id="prBtn">🖨 ${esc(localStorage.printMode==="network"?"طابعة الشبكة":localStorage.printerName || "طابعة")}</button>
   <span class="badge">${esc(S.profile.name)}</span><span class="badge hide" id="net" style="background:#c62828">🔴 بدون إنترنت — السلة محفوظة حتى التحقق من سعر البيع</span><button class="btn sec sm" id="out">خروج</button></header>
   <nav>${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === S.tab ? "on" : ""}">${l}${k === "alerts" ? `<span id="albadge" style="background:#c62828;color:#fff;border-radius:10px;padding:0 6px;font-size:11px;margin-right:4px;display:none"></span>` : ""}</button>`).join("")}</nav><main id="main"></main>`;
-  $("#out").onclick = async () => { if(isAdmin()&&localStorage.getItem("ronza-push-uid"))await stopSalesAlerts(agentAPI).catch(()=>{}); S.cart = []; try { localStorage.removeItem(cartStorage()); } catch { } signOut(auth); };
+  $("#out").onclick = async () => { if(isAdmin()&&localStorage.getItem("ronza-push-uid")===S.user.uid&&!await keepAlertsOnLogout(S.user.uid))await stopSalesAlerts(agentAPI).catch(()=>{}); S.cart = []; try { localStorage.removeItem(cartStorage()); } catch { } signOut(auth); };
   const net = () => $("#net")?.classList.toggle("hide", navigator.onLine); window.ononline = net; window.onoffline = net; net();
   if (isAdmin()) {
     const bl=$("#bell");bl.textContent="🔔 إشعارات المبيعات";bl.onclick=()=>salesAlerts(modal,agentAPI,S.user.uid);
@@ -1021,4 +1021,6 @@ function userModal() {
   };
 }
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { });
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").then(resumeSalesAlerts).catch(() => { });
+}
