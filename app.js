@@ -73,7 +73,7 @@ async function enter(u) {
 }
 
 function showLogin() {
-  $("#root").innerHTML = `<div class="login"><img src="logo.png" alt="Ronza Medical Company" style="display:block;width:230px;max-width:80%;margin:0 auto 10px"><h2>كاشير الصيدلية</h2>
+  $("#root").innerHTML = `<div class="login"><img src="logo.png" alt="Ronza Cashier" style="display:block;width:230px;max-width:80%;margin:0 auto 10px"><h2>كاشير الصيدلية</h2>
   <div class="card"><label>اسم المستخدم</label><input id="lu" autocomplete="username" autocapitalize="none">
   <label>كلمة المرور</label><input id="lp" type="password" autocomplete="current-password">
   <div style="height:12px"></div><button class="btn big" id="lgo">دخول</button>
@@ -86,7 +86,7 @@ function showLogin() {
   $("#first").onclick = e => { e.preventDefault(); showSetup(); };
 }
 function showSetup() {
-  $("#root").innerHTML = `<div class="login"><img src="logo.png" alt="Ronza Medical Company" style="display:block;width:200px;max-width:70%;margin:0 auto 10px"><h2>إعداد أول مرة</h2><div class="card">
+  $("#root").innerHTML = `<div class="login"><img src="logo.png" alt="Ronza Cashier" style="display:block;width:200px;max-width:70%;margin:0 auto 10px"><h2>إعداد أول مرة</h2><div class="card">
   <p style="font-size:14px;color:var(--mut)">أنشئ حساب المدير (أنت). يعمل هذا مرة واحدة فقط.</p>
   <label>اسم الصيدلية</label><input id="sn">
   <label>اسمك</label><input id="sa">
@@ -226,7 +226,7 @@ function showApp() {
   const tabs = [["pos", "🛒 الكاشير"], ["med", "💊 أدوية"], ["cos", "💄 كوزمتك"], ["del", "🛵 دليفري"]];
   if (isAdmin()) tabs.push(["agent", "وكيل رونزا"], ["dash", "📊 اللوحة"], ["ph", "👥 الصيادلة"], ["debts", "💳 ديون وشيكات"], ["alerts", "🔔 تنبيهات"], ["settings", "⚙ الإعدادات"]); else tabs.push(["mine", "💼 مبيعاتي"], ["alerts", "🔔 تنبيهات"]);
   if (!tabs.some(t => t[0] === S.tab)) S.tab = "pos"; // الصيدلي لا يرى تبويب لا يملكه
-  $("#root").innerHTML = `<header><img src="logo-mark.png" alt="" style="height:30px;width:30px;background:#fff;border-radius:8px;padding:2px;object-fit:contain"><h1 id="phName">${esc(S.settings.pharmacy)}</h1>
+  $("#root").innerHTML = `<header><img src="logo-mark.png" alt="" style="height:32px;width:32px;border-radius:8px;object-fit:contain"><h1 id="phName">${esc(S.settings.pharmacy)}</h1>
   <span class="badge" id="rateBadge">${S.settings.rate ? `1$ = ${nf(S.settings.rate)} ج` : "⚠ أدخل سعر الدولار"}</span>
   ${isAdmin() ? `<button class="btn sec sm" id="bell"></button>` : ""}<button class="btn sec sm" id="prBtn">🖨 ${esc(localStorage.printerName || "طابعة")}</button>
   <span class="badge">${esc(S.profile.name)}</span><span class="badge hide" id="net" style="background:#c62828">🔴 بدون إنترنت — السلة محفوظة حتى التحقق من سعر البيع</span><button class="btn sec sm" id="out">خروج</button></header>

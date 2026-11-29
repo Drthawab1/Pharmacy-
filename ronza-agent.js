@@ -13,16 +13,31 @@ const dateFrom = ms=>new Date(ms).toISOString().slice(0,10);
 const notesLabel={manager:"ملاحظة المدير",task:"مهمة",reply:"رد",pending:"بانتظار التحقق",failed:"تعذّر التسليم"};
 export function mountAgent(root,ctx){
   root.className="agent";
-  root.innerHTML=`<section class="card"><h2>وكيل رونزا</h2><div class="agent-period"><label>الفترة<select id="period"><option value="week">آخر ٧ شفتات</option><option value="today">الشفت الحالي</option><option value="month">هذا الشهر</option><option value="custom">فترة أختارها</option></select></label><label>من<input type="date" id="from"></label><label>إلى<input type="date" id="until"></label>${btn("apply","عرض")}</div><small id="fresh" role="status"></small></section>
+  root.innerHTML=`<section class="card agent-chat" id="agent-chat" data-agent-state="idle">
+    <div class="agent-chat-head"><button type="button" class="orb-button" id="agent-orb" aria-label="اكتب سؤالاً لوكيل رونزا" title="اكتب سؤالاً لوكيل رونزا"><span class="ronza-orb" aria-hidden="true"></span></button>
+    <div><h2>وكيل رونزا</h2><p class="agent-chat-state" id="agent-status" role="status">اضغط على الرمز لكتابة سؤالك</p></div></div>
+    <div class="agent-chat-body"><label>اسأل الوكيل عن أرقام الفترة<textarea id="question" rows="2" maxlength="450" placeholder="أي قسم أبدأ به لزيادة الربح؟"></textarea></label><label><input type="checkbox" id="include-person"> ضمّ أرقام الصيدلي المختار أعلاه للسؤال</label>${btn("ask","اسأل الوكيل")}<p id="answer" aria-live="polite"></p></div></section>
+  <section class="card"><div class="agent-period"><label>الفترة<select id="period"><option value="week">آخر ٧ شفتات</option><option value="today">الشفت الحالي</option><option value="month">هذا الشهر</option><option value="custom">فترة أختارها</option></select></label><label>من<input type="date" id="from"></label><label>إلى<input type="date" id="until"></label>${btn("apply","عرض")}</div><small id="fresh" role="status"></small></section>
   <section class="card strategy-panel" id="sales-strategy"></section><section class="card fx-panel" id="fx-panel"></section><section class="card"><h3>المبيعات والربح</h3><div class="agent-grid" id="totals"></div><p id="comparison"></p><div id="quality"></div><div id="cats"></div><details><summary>خطة عمل كل قسم</summary><div id="actions"></div></details></section>
   <section class="card"><h3>هدف الشهر · ٢٥٬٠٠٠ دولار صافي</h3><div id="goal"></div><details><summary>تسجيل مصاريف الشهر وتسوياته</summary><label id="cost-label" for="expenses"></label><input type="number" min="0" step="0.01" id="expenses" placeholder="بالدولار">${btn("save-cost","حفظ المبلغ")}<p class="hint">أدخل المصاريف والمرتجعات والضرائب المستحقة غير المحتسبة في الفواتير مرة واحدة. تكلفة البضاعة محسوبة بالفعل.</p></details></section>
   <section class="card"><h3>أداء الصيادلة</h3><div id="people"></div><label>تفاصيل أصناف الصيدلي<select id="person"></select></label><div id="mix"></div></section>
   <section class="card"><h3>الأصناف</h3><label>رتّب حسب<select id="ranking"><option value="units">الكمية المبيعة</option><option value="invoices">عدد الفواتير التي ظهر فيها الصنف</option><option value="revenue">قيمة المبيعات</option><option value="gross">مجمل الربح المعلوم</option></select></label><div id="items"></div><h3>طلبات لم تكتمل</h3><div id="demand"></div></section>
-  <section class="card"><h3>متابعة الشفت</h3><div id="checks"></div><label>اسأل الوكيل عن أرقام الفترة<textarea id="question" rows="2" maxlength="450" placeholder="أي قسم أبدأ به لزيادة الربح؟"></textarea></label><label><input type="checkbox" id="include-person"> ضمّ أرقام الصيدلي المختار أعلاه للسؤال</label>${btn("ask","اسأل الوكيل")}<p id="answer" aria-live="polite"></p></section>
+  <section class="card"><h3>متابعة الشفت</h3><div id="checks"></div></section>
   <section class="card"><h3>عروض الكوزمتك</h3><div class="agent-period"><label>الخصم %<input id="pct" type="number" min="1" max="30" value="10"></label><label>أقل هامش بعد الخصم %<input id="floor" type="number" min="0" max="99" value="20"></label><label>العرض حتى<input id="expiry" type="date"></label></div><p class="hint">يختار الوكيل الأصناف التي يغطي مخزونها ١٤ يوماً أو أكثر وفق مبيعات الفترة. السعر المعتمد يطبّق في كاشير الويب.</p><details><summary>تفويض الوكيل بالعروض</summary><p class="hint">عند فتح المدير لهذا التبويب واتصال بيانات الأسبوع، يفعّل الوكيل عرضاً واحداً كل ٧ أيام لمدة ٣ أيام. يستخدم نسب الخصم والهامش المحفوظة أدناه.</p><label><input type="checkbox" id="delegate"> تفعيل العروض تلقائياً</label><label><input type="checkbox" id="delegate-fb"> نشر العرض التلقائي على صفحة فيسبوك عند ربطها</label><label><input type="checkbox" id="delegate-wa"> إرسال العرض التلقائي لمشتركي واتساب عند الربط</label>${btn("save-policy","حفظ تفويض العروض")}<small id="saved-policy"></small></details><div id="promos"></div><details><summary>نتائج العروض في الفترة</summary><div id="outcomes"></div></details></section>
   <section class="card"><h3>حملات فيسبوك وواتساب</h3><div id="channels"></div><details><summary>طلبات الربط والصلاحيات</summary><p>للنشر العضوي على فيسبوك يحتاج الوكيل صلاحية النشر على صفحة صيدلية رونزا. لواتساب يحتاج رقم WhatsApp Business Platform وقالب عروض عربي معتمد. تُحفظ مفاتيح الربط في إعدادات الخدمة.</p><p>ليدخل العميل قائمة عروض واتساب يرسل «أوافق على عروض رونزا» إلى رقم الأعمال بعد تفعيل الربط. يمكنه الانسحاب بإرسال «توقف». إدارة الإعلانات المدفوعة تحتاج حساب الإعلانات وميزانية منفصلة.</p></details><div id="campaigns"></div></section>
   <section class="card"><h3>مهام الصيادلة على تلقرام</h3><p class="hint">الصيدلي يربط حسابه من «مبيعاتي». يرسل الوكيل للمدير ملخص آخر شفت مكتمل يومياً.</p><label><input type="checkbox" id="auto"> إرسال مهمة متابعة بعد الشفت للصيادلة المرتبطين الذين سجّلوا مبيعات</label><label>الصيدلي<select id="recipient"></select></label><label>مهمة أو سؤال<textarea id="task" maxlength="1200" rows="2"></textarea></label>${btn("send","إرسال للصيدلي")} ${btn("refresh","تحديث المحادثات")}<div id="notes"></div></section><div id="agent-message" role="status"></div>`;
   const $=id=>root.querySelector("#"+id), alive=()=>root.isConnected&&ctx.active();
+  const chat = $("agent-chat");
+  function setChatState(state, message) {
+    chat.dataset.agentState = state;
+    $("agent-status").textContent = message;
+    $("answer").setAttribute("aria-busy", String(state === "thinking"));
+  }
+  $("agent-orb").onclick = () => $("question").focus();
+  $("question").oninput = () => {
+    if (chat.dataset.agentState !== "thinking")
+      setChatState("idle", $("question").value.trim() ? "اضغط «اسأل الوكيل» للإرسال" : "اضغط على الرمز لكتابة سؤالك");
+  };
   const risk=mountRiskPanel($("fx-panel"),ctx);
   const strategy=mountSalesPanel($("sales-strategy"),{inventory:()=>products(),policy:ctx.policy});
   let trend=[],elapsed=0;
@@ -143,6 +158,8 @@ export function mountAgent(root,ctx){
     if(!from||!to||from>to||to>shiftDate())return say("اختر فترة مكتملة التواريخ وتنتهي اليوم أو قبله.");
     const start=shiftStart(from),end=shiftStart(to)+DAY,days=Math.round((end-start)/DAY),month=shiftStart(to.slice(0,7)+"-01");
     if(days>366)return say("اختر فترة أقصاها سنة في كل تقرير.");
+    setChatState("idle", "اضغط على الرمز لكتابة سؤالك");
+    $("answer").textContent="";
     const gen=++generation;stop();unmet=[];filter={from,to,days};current=previous=monthly=null;costs=null;costsLoaded=false;$("expenses").value="";$("fresh").textContent="جارٍ قراءة فواتير الفترة…";
     for(const id of ["totals","comparison","quality","cats","goal","people","mix","items","checks","promos","outcomes","actions","answer"])$(id).replaceChildren();
     $("person").replaceChildren();drawStrategy();
@@ -179,7 +196,11 @@ export function mountAgent(root,ctx){
   $("refresh").onclick=e=>action(e.target,team);
   $("ask").onclick=e=>action(e.target,async()=>{
     const question=$("question").value.trim(),gen=generation;
-    if(!current||cached||!question)throw Error("انتظر مزامنة الفواتير واكتب سؤالك.");
+    if (!question) { $("question").focus(); return; }
+    if (!current || cached) {
+      setChatState("error", "بانتظار مزامنة الفواتير. أعد الإرسال بعد المزامنة.");
+      return;
+    }
     const a=current, summary={from:filter.from,until:filter.to,invoices:a.count,salesSDG:a.revenue,priorSalesSDG:previous.revenue,knownGrossSDG:a.gross,missingCostLines:a.missingCost,excludedInvoices:a.invalid,missingRates:a.missingRate,monthKnownGrossUSD:monthly.grossUSD,monthHasMissingData:!!(monthly.missingCost||monthly.invalid||monthly.missingRate),monthExpensesUSD:costs,
       departments:top(a.departments,"revenue"),topItems:top(a.products).slice(0,6).map(x=>({name:x.name,units:x.units,revenue:x.revenue})),operations:signals(a,products(),filter.days).map(x=>x.text)};
     summary.selectedProductFX=risk.context();
@@ -188,8 +209,19 @@ export function mountAgent(root,ctx){
     summary.unmetDemand=unmet.slice(0,4).map(x=>({item:x.item,qty:x.units,reason:x.reason}));
     const person=$("include-person").checked&&current.staff.get($("person").value);
     if(person)summary.selectedPharmacist={invoices:person.invoices,units:person.units,sales:person.revenue,knownGross:person.gross,missingCosts:person.missing,priorSales:previous.staff.get($("person").value)?.revenue??null,items:top(person.items).slice(0,5).map(x=>({item:x.name.slice(0,60),units:x.units,category:x.cat}))};
-    $("answer").textContent="الوكيل يراجع أرقام الفترة…";
-    try{const r=await ctx.api("agentAsk",{question,summary});if(gen===generation&&alive())$("answer").textContent=r.answer;}catch(e){if(gen===generation&&alive())$("answer").textContent=err(e);}
+    $("answer").textContent = "";
+    setChatState("thinking", "الوكيل يراجع أرقام الفترة…");
+    try {
+      const result = await ctx.api("agentAsk", {question, summary});
+      if (gen !== generation || !alive()) return;
+      if (!result?.answer?.trim()) throw Error("لم يصل رد. جرّب مرة أخرى.");
+      setChatState("ready", "ردّ الوكيل جاهز");
+      $("answer").textContent = result.answer;
+    } catch (error) {
+      if (gen !== generation || !alive()) return;
+      setChatState("error", "تعذّر إكمال الرد");
+      $("answer").textContent = err(error);
+    }
   });
   $("save-cost").onclick=e=>action(e.target,async()=>{const input=$("expenses").value,gen=generation;if(input===""||Number(input)<0)throw Error("أدخل المصاريف بالدولار، أو صفراً إذا كانت صفراً فعلاً.");
     const r=await ctx.api("agentSetCosts",{day:filter.to,amount:Number(input)});if(gen===generation&&alive()){costs=r.amount;costsLoaded=true;showGoal();say("تم حفظ المصاريف");}});
