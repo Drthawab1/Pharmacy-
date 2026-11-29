@@ -1,1 +1,6 @@
-{"functions":[{"source":"receipt-functions","codebase":"ronza-receipts","runtime":"nodejs22","ignore":["node_modules",".git","*.local"]}]}
+{
+  "firestore": {"rules": "firestore.rules"},
+  "functions": [
+    {"source": "receipt-functions", "codebase": "ronza-receipts", "runtime": "nodejs22", "ignore": ["node_modules", ".git", "*.local"]}
+  ]
+}
