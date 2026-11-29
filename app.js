@@ -492,6 +492,10 @@ async function showReceipt(sale, autoPrint) {
   $("#rd", m) && ($("#rd", m).onclick = async () => {
     if (!confirm("حذف الفاتورة نهائياً وإرجاع كمياتها للمخزون؟")) return;
     try {
+      if(sale.items.some(item=>item.cat==="del")) {
+        await agentAPI("agentCancelDeliverySale",{saleId:sale.id});
+        m.close(); toast("تم حذف الفاتورة وإرجاع الكميات إلى مخزونها"); return;
+      }
       await runTransaction(db,async tx=>{
         const ref=doc(db,"sales",sale.id),current=await tx.get(ref);
         if(!current.exists())throw Error("الفاتورة محذوفة بالفعل.");
@@ -801,6 +805,10 @@ async function agentAPI(action, data={}) {
   const owner=auth.currentUser;
   if(!owner)throw Error("سجّل الدخول مرة أخرى");
   const r=await fetch("https://ronza-notifications.eljawaby.workers.dev/notifications",{method:"POST",headers:{Authorization:"Bearer "+await owner.getIdToken(),"Content-Type":"application/json"},body:JSON.stringify({data:{...data,action}})});
+  if(!r.ok && action==="agentCancelDeliverySale"){
+    const message={403:"الحذف متاح للمدير فقط.",409:"تغيرت الفاتورة أثناء الحذف. أعد المحاولة.",422:"راجع أصناف الفاتورة وسجل الدفع قبل الحذف.",503:"تعذر الاتصال بالمخزون. حدّث سجل الفواتير قبل إعادة المحاولة."};
+    throw Error(message[r.status]||"تعذر إلغاء فاتورة الدليفري.");
+  }
   if(!r.ok&&action.startsWith("agentPush")){
     const messages={400:"تعذّر تسجيل بيانات الإشعارات على هذا الجهاز.",401:"انتهت جلسة الكاشير. سجّل الدخول مرة أخرى.",403:"إشعارات المبيعات متاحة لحساب المدير.",409:"يلزم تفعيل إشعارات المبيعات على هذا الجهاز أولاً.",410:"انتهى اشتراك الجهاز. اضغط تفعيل لتجديده.",502:"تعذّر إتمام الطلب لدى خدمة الإشعارات. أعد المحاولة.",503:"خدمة إشعارات المبيعات غير متاحة مؤقتاً."};
     throw Object.assign(Error(messages[r.status]||"تعذّر تنفيذ طلب إشعارات المبيعات ("+r.status+")."),{status:r.status});
