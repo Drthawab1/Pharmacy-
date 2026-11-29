@@ -1,3 +1,4 @@
+import {deliverTelegram} from "./telegram-invoice.mjs";
 const project = "ronza-pharmacy";
 const documents = "https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents";
 const webOrigin = "https://drthawab1.github.io";
@@ -44,19 +45,29 @@ async function handle(request,env){
   const url=new URL(request.url);
   if(request.method==="GET" && url.pathname==="/health"){
     const status=await env.DB.prepare("SELECT ready,checked FROM sender_status WHERE id=1").first();
-    return {service:"ronza-notifications",senderConfigured:!!env.FCM_SERVICE_ACCOUNT,
+    return {service:"ronza-notifications",telegramConfigured:!!(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID),senderConfigured:!!env.FCM_SERVICE_ACCOUNT,
       senderAuthorized:!!status?.ready && Date.now()-status.checked<1200000};
   }
-  if(request.method!=="POST" || url.pathname!=="/notifications")fail(404);
+  if(request.method!=="POST" || !["/notifications","/telegram"].includes(url.pathname))fail(404);
   const bearer=request.headers.get("Authorization")||"";
   if(!bearer.startsWith("Bearer "))fail(401);
-  const raw=await request.text();if(raw.length>10000)fail(413);
-  const input=JSON.parse(raw).data||{};
   const who=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key="+identityKey,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({idToken:bearer.slice(7)})});
   if(!who.ok)fail(401);
   const uid=(await who.json()).users?.[0]?.localId;if(!id(uid))fail(401);
   const profile=fields(await json(documents+"/users/"+uid,{headers:headers(bearer.slice(7))}));
   if(profile.disabled || !["admin","cashier"].includes(profile.role))fail(403);
+  if(url.pathname==="/telegram"){
+    if(!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID)fail(503);
+    const saleId=url.searchParams.get("sale");
+    if(!id(saleId) || request.headers.get("Content-Type")!=="image/jpeg")fail(400);
+    const length=Number(request.headers.get("Content-Length"));
+    if(!length || length>8000000)fail(413);
+    const sale=fields(await json(documents+"/sales/"+saleId,{headers:headers(profile.role==="admin"?bearer.slice(7):await access(env))}));
+    if(profile.role!=="admin" && sale.cashierUid!==uid)fail(403);
+    return deliverTelegram(env,sale,saleId,new Uint8Array(await request.arrayBuffer()));
+  }
+  const raw=await request.text();if(raw.length>10000)fail(413);
+  const input=JSON.parse(raw).data||{};
   if(input.action!=="receipt"){
     if(profile.role!=="admin")fail(403);
     if(input.action==="key")return {key:vapid};

@@ -341,17 +341,29 @@ function checkout() {
   b.set(ref, { ...sale, createdAt: serverTimestamp() });
   items.forEach(i => b.update(doc(db, "products", i.id), { qty: increment(-i.qty) }));
   if (pay === "credit") b.set(doc(collection(db, "debts")), { name: sale.customer, phone: sale.phone, amount: total, dueDate: $("#cd").value || "", paid: false, saleNo: no, createdAt: serverTimestamp() });
-  b.commit().catch(e => toast("تعذر الحفظ: " + e.message));
+  const saved=b.commit();
+  saved.catch(e => toast("تعذر الحفظ: " + e.message));
   S.cart = [];
-  showReceipt({ ...sale, id: ref.id, at: now }, true); viewPOS();
+  showReceipt({ ...sale, id: ref.id, at: now, saved }, true); viewPOS();
 }
 
 /* ============ الفاتورة / واتساب / طباعة ============ */
-function waText(s) {
-  const d = toDate(s.at || s.createdAt);
-  return `🧾 *فاتورة ${s.no}* — ${S.settings.pharmacy}\n📅 ${fmtTime(d)}\n👤 الصيدلي: ${s.cashier}\n────────────\n` +
-    s.items.map(i => `• ${i.name} × ${i.qty} = ${nf(i.price * i.qty)}`).join("\n") +
-    `\n────────────\n${s.discount ? `خصم: ${nf(s.discount)} ج\n` : ""}💰 *الإجمالي: ${nf(s.total)} ج* (${(s.total / s.rate).toFixed(2)}$)\nسعر الدولار: ${nf(s.rate)}\nالدفع: ${payTxt(s)}${isAdmin() ? `\n📈 الربح: ${nf(s.profit)} ج` : ""}`;
+async function sendTelegramReceipt(sale) {
+  try {
+    if(sale.saved) await sale.saved;
+    const user=auth.currentUser;
+    if(!user || !sale.id) throw Error("احفظ الفاتورة وسجّل الدخول أولاً");
+    const image=await new Promise(resolve=>receiptCanvas(sale).toBlob(resolve,"image/jpeg",0.9));
+    if(!image) throw Error("تعذر تجهيز صورة الفاتورة");
+    const token=await user.getIdToken();
+    if(auth.currentUser?.uid!==user.uid) throw Error("تغيّر حساب الكاشير");
+    const response=await fetch("https://ronza-notifications.eljawaby.workers.dev/telegram?sale="+encodeURIComponent(sale.id),{
+      method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"image/jpeg"},body:image
+    });
+    if(!response.ok) throw Error(response.status===503?"إعداد خدمة تلقرام غير مكتمل":"تعذر إرسال الفاتورة. أعد المحاولة من زر تلقرام");
+    const {result}=await response.json();
+    toast(result.sent?"الفاتورة وصلت لمحادثة المدير في تلقرام":"إرسال الفاتورة جارٍ");
+  } catch(e){toast(e.message || "تعذر إرسال الفاتورة إلى تلقرام");}
 }
 const waLink = (phone, text) => `https://wa.me/${String(phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(text)}`;
 function recordReceiptAction(sale,status){
@@ -366,7 +378,7 @@ function recordReceiptAction(sale,status){
 function showReceipt(sale, autoPrint) {
   const c = receiptCanvas(sale);
   const m = modal(`<h3>🧾 فاتورة ${esc(sale.no)}</h3><img class="rcpt" src="${c.toDataURL()}" style="width:260px">
-  <div class="row" style="flex-wrap:wrap"><button class="btn" id="rp">🖨 طباعة بلوتوث</button><button class="btn wa" id="rw">واتساب للمدير</button><button class="btn sec" id="rn">طباعة عادية</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
+  <div class="row" style="flex-wrap:wrap"><button class="btn" id="rp">🖨 طباعة بلوتوث</button><button class="btn wa" id="rw">إرسال للمدير عبر تلقرام</button><button class="btn sec" id="rn">طباعة عادية</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
   $("#rx", m).onclick = m.close;
   $("#rd", m) && ($("#rd", m).onclick = async () => {
     if (!confirm("حذف الفاتورة نهائياً وإرجاع كمياتها للمخزون؟")) return;
@@ -379,26 +391,20 @@ function showReceipt(sale, autoPrint) {
     } catch (e) { toast("تعذر الحذف: " + e.message); }
   });
   $("#rp", m).onclick = () => printReceipt(sale);
-  $("#rw", m).onclick = () => {
-    const chat=window.open(waLink(S.settings.adminPhone,waText(sale)),"_blank");
-    if(chat){chat.opener=null;recordReceiptAction(sale,"whatsapp_opened");}
-  };
+  $("#rw", m).onclick = () => sendTelegramReceipt(sale);
   $("#rn", m).onclick = () => printNormal(c, sale);
   if (autoPrint && PR.ch) printReceipt(sale);
 }
 
-/* ---- طباعة عادية ثم فتح واتساب المدير تلقائياً بنص الفاتورة ---- */
+/* ---- طباعة الفاتورة وإرسال نسخة إلى المدير ---- */
 function printNormal(c, sale) {
   const w = window.open(""); if (!w) return toast("المتصفح منع نافذة الطباعة — اسمح بالنوافذ المنبثقة");
-  const wa = S.settings.adminPhone ? waLink(S.settings.adminPhone, waText(sale)) : "";
-  w.document.write(`<body style="margin:0;text-align:center;font-family:Tahoma,Arial"><style>@media print{.noprint{display:none}}</style><img src="${c.toDataURL()}" style="width:300px" onload="print()">${wa ? `<p class="noprint"><a href="${wa}" style="display:inline-block;background:#25D366;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-size:16px">📲 إرسال الفاتورة للمدير (واتساب)</a></p>` : ""}</body>`);
-  let marked=false;
-  const markWhatsApp=()=>{if(!marked){marked=true;recordReceiptAction(sale,"whatsapp_opened");}};
-  w.document.querySelector("a")?.addEventListener("click",markWhatsApp);
-  w.addEventListener("beforeprint",()=>recordReceiptAction(sale,"system_dialog_opened"),{once:true});
+  w.addEventListener("beforeprint",()=>{
+    void sendTelegramReceipt(sale);
+    recordReceiptAction(sale,"system_dialog_opened");
+  },{once:true});
+  w.document.write(`<body style="margin:0;text-align:center"><img src="${c.toDataURL()}" style="width:300px" onload="print()"></body>`);
   w.document.close();
-  if (wa) w.addEventListener("afterprint", () => { markWhatsApp();w.location.href = wa; }); // بعد الطباعة تُفتح رسالة واتساب جاهزة للمدير
-  else toast("أدخل رقم واتساب المدير في الإعدادات ليُرسل بعد الطباعة");
 }
 
 /* ---- طباعة بلوتوث (ESC/POS صورة، تدعم العربية) ---- */
@@ -436,6 +442,7 @@ async function printReceipt(sale) {
       c.properties.writeWithoutResponse ? await c.writeValueWithoutResponse(chunk) : await c.writeValue(chunk);
       await sleep(25);
     }
+    void sendTelegramReceipt(sale);
     recordReceiptAction(sale,"bluetooth_sent");toast("تمت الطباعة");
   } catch (e) { console.error(e); toast("فشلت الطباعة: " + (e.message || e)); }
 }
