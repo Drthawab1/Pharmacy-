@@ -1,0 +1,17 @@
+--- a/assets/www/app.js
++++ b/assets/www/app.js
+@@ -430,7 +430,13 @@
+     } catch (e) { toast("تعذر الحذف: " + e.message); }
+   });
+   $("#rp", m).onclick = () => printReceipt(sale);
+-  $("#rw", m).onclick = () => window.open(waLink(S.settings.adminPhone, waText(sale)), "_blank");
++  $("#rw", m).onclick = () => {
++    const url=waLink(S.settings.adminPhone,waText(sale));
++    if(native){
++      native.open(url);
++      void recordPrint(sale,"whatsapp_opened");
++    }else if(window.open(url,"_blank"))void recordPrint(sale,"whatsapp_opened");
++  };
+   $("#rn", m).onclick = () => printNormal(c, sale);
+   if (autoPrint && PR.ch) printReceipt(sale);
+ }
