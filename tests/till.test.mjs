@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {stockAfter, scopedCategory,gedoCandidate,stockLabel} from "../till-units.js";
+import {stockAfter, scopedCategory,accountTill,deliveryShare,saleTill,stockLabel} from "../till-units.js";
 import {quoteCart} from "../fx-risk.js";
 import {analyze} from "../ronza-metrics.js";
 import {customerReply} from "../agent-server/facebook.mjs";
@@ -18,9 +18,25 @@ test("mixed units, exact final strip and insufficient stock",()=>{
   const metrics=analyze([{items:quote.lines.map(l=>({...l,cost:0})),total:500,rate:100}]);
   assert.equal(metrics.products.get("x").units,1+2/3);
 });
-test("single identity candidates, disjoint categories and medical handoff",()=>{
-  assert.ok(gedoCandidate({name:"Gedo delivery",role:"cashier"}));
-  assert.equal(gedoCandidate({username:"gedodeliveryx",role:"cashier"}),false);
-  for(const cat of ["del","med","cos"])assert.notEqual(scopedCategory(cat,true),scopedCategory(cat,false));
+test("one manager checkout, delivery-named accounts and ordinary pharmacy accounts",()=>{
+  const scope = (name,role="cashier") => accountTill({name,role,uid:"new"}, "legacy");
+  for (const name of ["Gedo (Delivery)", "east_DELIVERY", "جدو دليفري", "ديليفري بحري"])
+    assert.equal(scope(name), "delivery");
+  assert.equal(accountTill({role:"cashier",username:"nightdelivery"},null),"delivery");
+  assert.equal(accountTill({role:"cashier",uid:"legacy"},"legacy"),"delivery");
+  assert.equal(scope("Delivery manager","admin"), "manager");
+  assert.equal(scope("صيدلي"), "pharmacy");
+  assert.equal(accountTill({role:"admin",disabled:true},null), null);
+  for (const cat of ["del","med","cos"]) {
+    assert.ok(scopedCategory(cat,"manager"));
+    assert.notEqual(scopedCategory(cat,"pharmacy"),scopedCategory(cat,"delivery"));
+  }
   assert.match(customerReply("هل يصلح للحامل؟","+249000000000"),/الصيدلي/);
+});
+test("manager baskets retain the original channel and mixed invoices report only delivery proceeds",()=>{
+  const d={cat:"del",qty:2,price:200,cost:100}, m={cat:"med",qty:1,price:100,cost:50};
+  assert.equal(saleTill([d]),"delivery");
+  assert.equal(saleTill([m]),"pharmacy");
+  assert.equal(saleTill([d,m]),"mixed");
+  assert.deepEqual(deliveryShare({items:[d,m],total:450}),{total:360,profit:160});
 });

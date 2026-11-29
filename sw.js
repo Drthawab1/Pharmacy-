@@ -1,5 +1,5 @@
 importScripts("./personal-inbox.js");
-const C="ronza-cashier-v15";
+const C="ronza-cashier-v16";
 self.addEventListener("install",e=>self.skipWaiting());
 self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x==="pharm-v2"||(x.startsWith("ronza-cashier-")&&x!==C)).map(x=>caches.delete(x)))).then(()=>clients.claim())));
 self.addEventListener("fetch",e=>{

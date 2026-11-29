@@ -32,8 +32,15 @@ service cloud.firestore {
       allow create: if (signedIn() && noSetupYet() && exists(/databases/$(database)/documents/users/$(request.auth.uid))) || isAdmin();
       allow update, delete: if isAdmin();
     }
-    function delivery() { return get(/databases/$(database)/documents/settings/main).data.get('deliveryUid', '') == request.auth.uid; }
-    function visible(cat) { return active() && ((delivery() && cat == 'del') || (!delivery() && cat in ['med','cos'])); }
+    function deliveryName(value) {
+      return value is string && value.lower().matches('.*(delivery|ديليفري|دليفري|ديلفري|دليفيري|ديليفيري).*');
+    }
+    function delivery() {
+      return me().role == 'cashier' && (deliveryName(me().get('name', ''))
+        || deliveryName(me().get('username', ''))
+        || get(/databases/$(database)/documents/settings/main).data.get('deliveryUid', '') == request.auth.uid);
+    }
+    function visible(cat) { return active() && (isAdmin() || (delivery() ? cat == 'del' : cat in ['med','cos'])); }
     function receiptMatches(id) {
       let ref = /databases/$(database)/documents/purchases/$(request.resource.data.lastPurchase);
       let r = getAfter(ref).data;
@@ -54,19 +61,9 @@ service cloud.firestore {
         && request.resource.data.pack is int && request.resource.data.pack >= 1 && request.resource.data.rate > 0
         && getAfter(/databases/$(database)/documents/products/$(request.resource.data.product)).data.lastPurchase == id;
     }
-    function newManagerDeliverySale(saleId) {
-      let receipt = /databases/$(database)/documents/sales/$(saleId);
-      let sale = getAfter(receipt).data;
-      return !exists(receipt) && sale.cashierUid == request.auth.uid && sale.till == 'delivery'
-        && sale.createdAt == request.time;
-    }
     match /products/{id} {
-      allow read: if visible(resource.data.cat) || (isAdmin() && resource.data.cat == 'del');
-      // An admin delivery checkout records its own new invoice in the same transaction.
-      allow update: if isAdmin() && resource.data.cat == 'del'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty','lastManagerDeliverySale'])
-        && request.resource.data.qty is number && request.resource.data.qty >= 0 && request.resource.data.qty < resource.data.qty
-        && newManagerDeliverySale(request.resource.data.lastManagerDeliverySale);
+      allow read, write: if isAdmin();
+      allow read: if visible(resource.data.cat);
       allow create: if visible(request.resource.data.cat);
 
       allow update: if visible(resource.data.cat) && visible(request.resource.data.cat)
@@ -78,7 +75,8 @@ service cloud.firestore {
       allow read: if invoiceReader() || isAdmin() || (active() && me().role == 'cashier'
         && resource.data.cashierUid == request.auth.uid);
       allow create: if active() && request.resource.data.cashierUid == request.auth.uid
-        && (!('till' in request.resource.data)
+        && ((isAdmin() && request.resource.data.get('till','pharmacy') in ['pharmacy','delivery','mixed'])
+          || !('till' in request.resource.data)
           || (request.resource.data.till == 'pharmacy' && !delivery())
           || (request.resource.data.till == 'delivery' && (delivery() || isAdmin())));
       allow update, delete: if isAdmin();

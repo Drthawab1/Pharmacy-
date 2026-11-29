@@ -17,8 +17,31 @@ export function stockAfter(cart,lookup){
   }
   return new Map([...remaining].map(([id,n])=>[id,n/packSize(lookup(id))]));
 }
-export function scopedCategory(cat,delivery){ return delivery?cat==="del":cat==="med"||cat==="cos"; }
-export function gedoCandidate(p){
-  const normalize=t=>String(t||"").normalize("NFKC").toLowerCase().replace(/[\s._-]/g,"");
-  return p?.role==="cashier" && !p.disabled && [p.name,p.username].some(s=>normalize(s)==="gedodelivery");
+const deliveryName = /delivery|ديليفري|دليفري|ديلفري|دليفيري|ديليفيري/i;
+export function accountTill(profile, legacyUid) {
+  if (!profile || profile.disabled) return null;
+  if (profile.role === "admin") return "manager";
+  if (profile.role !== "cashier") return null;
+  return (legacyUid && profile.uid === legacyUid) ||
+    [profile.name, profile.username].some(name => typeof name === "string" && deliveryName.test(name))
+    ? "delivery" : "pharmacy";
+}
+export function scopedCategory(cat, till) {
+  if (cat === "del") return till === "delivery" || till === "manager";
+  return (cat === "med" || cat === "cos") && (till === "pharmacy" || till === "manager");
+}
+export function saleTill(items) {
+  if (!items.some(item => item.cat === "del")) return "pharmacy";
+  return items.every(item => item.cat === "del") ? "delivery" : "mixed";
+}
+export function deliveryShare(sale) {
+  if (sale.till === "delivery") return sale;
+  const items = sale.items || [], delivered = items.filter(item => item.cat === "del");
+  if (!delivered.length) return null;
+  if (delivered.length === items.length) return sale;
+  const amount = lines => lines.reduce((sum, i) => sum + i.price * i.qty, 0);
+  const gross = amount(items), share = gross > 0 ? amount(delivered) / gross : 0;
+  const total = Math.round(sale.total * share * 100) / 100;
+  const cost = delivered.reduce((sum, i) => sum + i.cost * i.qty, 0);
+  return {total, profit: total - cost};
 }
