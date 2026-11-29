@@ -54,8 +54,19 @@ service cloud.firestore {
         && request.resource.data.pack is int && request.resource.data.pack >= 1 && request.resource.data.rate > 0
         && getAfter(/databases/$(database)/documents/products/$(request.resource.data.product)).data.lastPurchase == id;
     }
+    function newManagerDeliverySale(saleId) {
+      let receipt = /databases/$(database)/documents/sales/$(saleId);
+      let sale = getAfter(receipt).data;
+      return !exists(receipt) && sale.cashierUid == request.auth.uid && sale.till == 'delivery'
+        && sale.createdAt == request.time;
+    }
     match /products/{id} {
-      allow read: if visible(resource.data.cat);
+      allow read: if visible(resource.data.cat) || (isAdmin() && resource.data.cat == 'del');
+      // An admin delivery checkout records its own new invoice in the same transaction.
+      allow update: if isAdmin() && resource.data.cat == 'del'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty','lastManagerDeliverySale'])
+        && request.resource.data.qty is number && request.resource.data.qty >= 0 && request.resource.data.qty < resource.data.qty
+        && newManagerDeliverySale(request.resource.data.lastManagerDeliverySale);
       allow create: if visible(request.resource.data.cat);
 
       allow update: if visible(resource.data.cat) && visible(request.resource.data.cat)
