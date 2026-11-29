@@ -32,8 +32,15 @@ service cloud.firestore {
       allow create: if (signedIn() && noSetupYet() && exists(/databases/$(database)/documents/users/$(request.auth.uid))) || isAdmin();
       allow update, delete: if isAdmin();
     }
-    function delivery() { return get(/databases/$(database)/documents/settings/main).data.get('deliveryUid', '') == request.auth.uid; }
-    function visible(cat) { return active() && ((delivery() && cat == 'del') || (!delivery() && cat in ['med','cos'])); }
+    function deliveryName(value) {
+      return value is string && value.lower().matches('.*(delivery|ديليفري|دليفري|ديلفري|دليفيري|ديليفيري).*');
+    }
+    function delivery() {
+      return me().role == 'cashier' && (deliveryName(me().get('name', ''))
+        || deliveryName(me().get('username', ''))
+        || get(/databases/$(database)/documents/settings/main).data.get('deliveryUid', '') == request.auth.uid);
+    }
+    function visible(cat) { return active() && (isAdmin() || (delivery() ? cat == 'del' : cat in ['med','cos'])); }
     function receiptMatches(id) {
       let ref = /databases/$(database)/documents/purchases/$(request.resource.data.lastPurchase);
       let r = getAfter(ref).data;
@@ -55,6 +62,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/products/$(request.resource.data.product)).data.lastPurchase == id;
     }
     match /products/{id} {
+      allow read, write: if isAdmin();
       allow read: if visible(resource.data.cat);
       allow create: if visible(request.resource.data.cat);
 
@@ -66,7 +74,11 @@ service cloud.firestore {
     match /sales/{id} {
       allow read: if invoiceReader() || isAdmin() || (active() && me().role == 'cashier'
         && resource.data.cashierUid == request.auth.uid);
-      allow create: if active();
+      allow create: if active() && request.resource.data.cashierUid == request.auth.uid
+        && ((isAdmin() && request.resource.data.get('till','pharmacy') in ['pharmacy','delivery','mixed'])
+          || !('till' in request.resource.data)
+          || (request.resource.data.till == 'pharmacy' && !delivery())
+          || (request.resource.data.till == 'delivery' && (delivery() || isAdmin())));
       allow update, delete: if isAdmin();
       // Cashiers can report an action on their own saved invoice.
       allow update: if active() && me().role == 'cashier'
