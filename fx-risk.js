@@ -1,3 +1,4 @@
+import {packSize} from "./till-units.js";
 // All money amounts are per selling unit. Rates are SDG for one USD.
 const positive = value => Number.isFinite(Number(value)) && Number(value) > 0;
 const centsUp = amount => Math.ceil((amount - Number.EPSILON * Math.max(1,amount) * 4) * 100) / 100;
@@ -39,13 +40,18 @@ export function quoteCart(cart,lookup,settings,discount,day){
   for(const c of cart){
     const p=lookup(c.id);
     if(!p||!Number.isSafeInteger(c.qty)||c.qty<1){reason="راجع الصنف وكميته في السلة.";break;}
-    const q=activePrice(p,settings,day);
+    const q=activePrice(p,settings,day), pack=packSize(p),unit=c.unit||"box", divisor=unit==="strip"?pack:1;
+    if(!["box","strip"].includes(unit)||unit==="strip"&&pack<2){reason="وحدة البيع غير متاحة للصنف "+p.name;break;}
+    if(divisor>1){
+      q.price=centsUp(q.price/divisor);q.minimum=q.minimum===null?null:centsUp(q.minimum/divisor);
+      q.base=centsUp(q.base/divisor);q.fx={...q.fx,floor:q.fx.floor===null?null:centsUp(q.fx.floor/divisor)};
+    }
     if(q.fx.reason){reason=p.name+" — "+q.fx.reason+". راجع المدير لتوثيق التكلفة أو الصرف.";break;}
     if(!positive(q.price)||q.price<q.minimum){
       reason=p.name+" — سعر البيع "+formatFX(q.price)+" ج أقل من الحد "+formatFX(q.minimum)+" ج.";break;
     }
     limitFraction=Math.min(limitFraction,Math.max(0,1-q.minimum/q.price));
-    subtotal+=q.price*c.qty;lines.push({...q,id:c.id,qty:c.qty,name:p.name,cat:p.cat||"med"});
+    subtotal+=q.price*c.qty;lines.push({...q,unit,pack,stockBoxes:c.qty/divisor,id:c.id,qty:c.qty,name:p.name,cat:p.cat||"med"});
   }
   const maxDiscount=Math.min(subtotal,Math.floor(subtotal*limitFraction*100+1e-7)/100);
   if(!reason && (!Number.isFinite(discount)||discount<0||discount>maxDiscount)){

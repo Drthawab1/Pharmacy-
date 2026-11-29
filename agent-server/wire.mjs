@@ -15,3 +15,10 @@ export function integrate(modules){
   q=replaceOnce(q,'    const m=u.message;','    const m=u.message;\n    await handleChat(env,u,api);');
   return {...modules,[main]:w,[queue]:q};
 }
+
+export function facebookWorker(worker){
+  const old='try{if(new URL(req.url).pathname==="/agent/whatsapp")';
+  const limit='const raw=await request.text();if(raw.length>10000)fail(413);';
+  if(!worker.includes(old)||!worker.includes(limit))throw Error("Unexpected Worker routing");
+  return 'import {sendPendingWebPush} from "./agent-server/web-push.mjs";\nimport {investigate} from "./agent-server/management.mjs";\nimport {fbCallback,messenger} from "./agent-server/facebook.mjs";\n'+worker.replace('ctx.waitUntil(daily(env,documents,invoiceReaderToken));','ctx.waitUntil(daily(env,documents,invoiceReaderToken));ctx.waitUntil(investigate(env,documents,invoiceReaderToken));ctx.waitUntil(sendPendingWebPush(env));').replace(old,'try{const path=new URL(req.url).pathname;if(path==="/agent/facebook/connect")return await fbCallback(req,env);if(path==="/agent/facebook/messages")return await messenger(req,env);if(path==="/agent/whatsapp")').replace('return Response.json({result:await handle(req,env)},{headers:cors});','const result=await handle(req,env);if(path==="/telegram"||path==="/invoice-number")ctx.waitUntil(sendPendingWebPush(env));return Response.json({result},{headers:cors});').replace(limit,'const max=profile.role==="admin"?720000:10000;if(Number(request.headers.get("content-length"))>max)fail(413);const raw=await request.text();if(raw.length>max)fail(413);');
+}

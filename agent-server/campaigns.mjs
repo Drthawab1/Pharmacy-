@@ -1,3 +1,4 @@
+import {pageCredentials,postBanner,validJpeg} from "./facebook.mjs";
 const bad=s=>{throw Object.assign(Error(),{status:s});};
 const digits=v=>typeof v==="string" && /^\d{6,20}$/.test(v);
 const version=env=>env.META_GRAPH_VERSION || "v27.0";
@@ -36,7 +37,7 @@ export async function webhook(req,env){
   return new Response("ok");
 }
 export async function campaign(env,input,verifyOffer){
-  const channels=connection(env);
+  const channels=connection(env),page=await pageCredentials(env);channels.facebook=!!page;
   if(input.action==="agentChannels"){
     const count=await env.DB.prepare("SELECT count(*) n FROM agent_optin WHERE active=1").first();
     const records=await env.DB.prepare("SELECT c.*, (SELECT count(*) FROM agent_delivery WHERE campaign=c.id AND status='accepted') accepted FROM agent_campaign c ORDER BY created DESC LIMIT 10").all();
@@ -47,7 +48,11 @@ export async function campaign(env,input,verifyOffer){
   if(!p || p.price!==input.price || p.until!==input.until)bad(409);
   const id=[input.channel,input.product,p.until,p.price].join("|");
   const text="عرض رونزا في الخرطوم على "+p.name+" بسعر "+p.price.toLocaleString("en-US")+" جنيه. ساري حتى "+p.until+" أو نفاد الكمية. للاستفسار عن التوفر والتوصيل تواصل مع الصيدلية.";
-  await env.DB.prepare("INSERT OR IGNORE INTO agent_campaign(id,channel,product,price,until_day,text,created) VALUES(?,?,?,?,?,?,?)").bind(id,input.channel,p.name,p.price,p.until,text,Date.now()).run();
+  const caption=input.channel==="facebook"?text+" أرقام الصيدلية: "+page.phones:text;
+  if(input.channel==="facebook"&&(!page.phones||input.phones!==page.phones||!validJpeg(input.jpeg)))bad(409);
+  const write=env.DB.prepare("INSERT OR IGNORE INTO agent_campaign(id,channel,product,price,until_day,text,created) VALUES(?,?,?,?,?,?,?)").bind(id,input.channel,p.name,p.price,p.until,caption,Date.now());
+  if(input.channel==="facebook")await env.DB.batch([write,env.DB.prepare("INSERT OR IGNORE INTO ronza_banner VALUES(?,?,?)").bind(id,page.id,input.jpeg)]);
+  else await write.run();
   return {queued:true};
 }
 async function postGraph(env,path,token,body){
@@ -59,6 +64,7 @@ async function postGraph(env,path,token,body){
 }
 export async function distribute(env){
   const db=env.DB, channels=connection(env);
+  const page=await pageCredentials(env);channels.facebook=!!page;
   if(!channels.facebook && !channels.whatsapp)return;
   const today=new Date(Date.now()+2*3600000).toISOString().slice(0,10);
   const list=await db.prepare("SELECT * FROM agent_campaign WHERE state='queued' ORDER BY created LIMIT 3").all();
@@ -75,7 +81,10 @@ export async function distribute(env){
       if(whatsapp){
         const subscribed=await db.prepare("SELECT active FROM agent_optin WHERE phone=?").bind(recipient).first();
         state=subscribed?.active?await postGraph(env,env.WA_PHONE_ID+"/messages",env.WA_ACCESS_TOKEN,{messaging_product:"whatsapp",to:recipient,type:"template",template:{name:env.WA_MARKETING_TEMPLATE,language:{code:env.WA_TEMPLATE_LANGUAGE||"ar"},components:[{type:"body",parameters:[row.product,String(row.price),row.until_day].map(text=>({type:"text",text}))}]}}):"unsubscribed";
-      }else state=await postGraph(env,env.META_PAGE_ID+"/feed",env.META_PAGE_TOKEN,{message:row.text});
+      }else {
+        const banner=await db.prepare("SELECT page_id,jpeg FROM ronza_banner WHERE campaign=?").bind(row.id).first();
+        state=banner?.page_id===page.id&&page.phones&&row.text.endsWith(page.phones)?await postBanner(env,page,row.text,banner.jpeg):"review";
+      }
       await db.prepare("UPDATE agent_delivery SET status=? WHERE campaign=? AND recipient=?").bind(state,row.id,recipient).run();
     }
     if(!whatsapp || recipients.length<5){

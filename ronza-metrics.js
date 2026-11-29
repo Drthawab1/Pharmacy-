@@ -32,10 +32,10 @@ export function analyze(sales) {
       const qty = Number(i.qty), revenue = subtotal ? qty * i.price * total / subtotal : 0;
       const known = has(i.cost) && Number(i.cost) > 0, gross = known ? revenue - qty * i.cost : 0;
       const dept = entry(result.departments,cat,departments[cat]);
-      const product = entry(result.products,pid,i.name || "صنف بدون اسم");
+      const product = entry(result.products,pid,i.productName || i.name || "صنف بدون اسم");
       const personal = entry(person.items,pid,product.name);
       for (const b of [person,dept,product,personal]) {
-        b.revenue += revenue; b.gross += gross; b.units += qty;
+        b.revenue += revenue; b.gross += gross; b.units += Number(i.stockBoxes??qty);
         if (known && rate > 0) b.grossUSD += gross/rate;
         if (!known) b.missing++;
       }
@@ -43,7 +43,7 @@ export function analyze(sales) {
       personal.cat = dept.name; product.cat = dept.name;
       if(i.offerId){
         const offer=entry(result.promotions,i.offerId,product.name);
-        offer.units+=qty; offer.revenue+=revenue; offer.gross+=gross; offer.missing+=Number(!known); touched.add(offer);
+        offer.units+=Number(i.stockBoxes??qty); offer.revenue+=revenue; offer.gross+=gross; offer.missing+=Number(!known); touched.add(offer);
       }
       result.gross += gross;
       if (rate > 0) result.grossUSD += gross/rate;

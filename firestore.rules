@@ -1,0 +1,95 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function invoiceReader() { return request.auth != null && request.auth.uid == 'nKaUmMIp4aOIUrCnIQzMXB6iTnj2'; }
+    function signedIn() { return request.auth != null && !invoiceReader(); }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && me().get('disabled', false) == false; }
+    function isAdmin() { return active() && me().role == 'admin'; }
+    function noSetupYet() { return !exists(/databases/$(database)/documents/settings/main); }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isAdmin() || (request.auth.uid == uid && request.resource.data.role == 'admin' && noSetupYet());
+      allow update: if isAdmin();
+      allow delete: if isAdmin() && uid != request.auth.uid && resource.data.role == 'cashier';
+
+      // The native app writes its Android device UUID on sign-in and opt-in changes.
+      match /devices/{device} {
+        allow create, update: if isAdmin() && request.auth.uid == uid
+          && device.matches('^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
+          && request.resource.data.keys().hasOnly(['token', 'platform', 'enabled', 'updatedAt'])
+          && request.resource.data.platform == 'android'
+          && request.resource.data.enabled is bool
+          && request.resource.data.token is string
+          && request.resource.data.token.size() >= 40
+          && request.resource.data.token.size() <= 4096
+          && request.resource.data.updatedAt == request.time;
+      }
+    }
+    match /settings/{id} {
+      allow read: if active();
+      allow create: if (signedIn() && noSetupYet() && exists(/databases/$(database)/documents/users/$(request.auth.uid))) || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+    function delivery() { return get(/databases/$(database)/documents/settings/main).data.get('deliveryUid', '') == request.auth.uid; }
+    function visible(cat) { return active() && ((delivery() && cat == 'del') || (!delivery() && cat in ['med','cos'])); }
+    function receiptMatches(id) {
+      let ref = /databases/$(database)/documents/purchases/$(request.resource.data.lastPurchase);
+      let r = getAfter(ref).data;
+      let p = request.resource.data;
+      let base = r.unitCost * (r.unit == 'strip' ? r.pack : 1);
+      let stockChange = (p.qty - resource.data.qty) * r.pack - r.qty * (r.unit == 'strip' ? 1 : r.pack);
+      return !exists(ref) && r.product == id && r.uid == request.auth.uid && r.cat == p.cat && r.pack == p.get('stripsPerBox',1)
+        && r.rate == get(/databases/$(database)/documents/settings/main).data.rate
+        && stockChange >= -0.00001 && stockChange <= 0.00001 && p.costSDG == base
+        && p.costUSD == base / float(r.rate) && p.purchaseBasis.costUSD == p.costUSD && p.purchaseBasis.costSDG == base;
+    }
+    match /purchases/{id} {
+      allow read: if isAdmin() || (active() && resource.data.uid == request.auth.uid);
+      allow create: if visible(request.resource.data.cat) && request.resource.data.uid == request.auth.uid
+        && request.resource.data.unit in ['box','strip'] && request.resource.data.qty is int && request.resource.data.qty > 0
+        && request.resource.data.unitCost is number && request.resource.data.unitCost > 0
+        && request.resource.data.total == request.resource.data.unitCost * request.resource.data.qty && request.resource.data.createdAt == request.time
+        && request.resource.data.pack is int && request.resource.data.pack >= 1 && request.resource.data.rate > 0
+        && getAfter(/databases/$(database)/documents/products/$(request.resource.data.product)).data.lastPurchase == id;
+    }
+    match /products/{id} {
+      allow read: if visible(resource.data.cat);
+      allow create: if visible(request.resource.data.cat);
+
+      allow update: if visible(resource.data.cat) && visible(request.resource.data.cat)
+        && (isAdmin() || delivery() || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty']) && request.resource.data.qty is number && request.resource.data.qty >= 0)
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty','costSDG','costUSD','purchaseBasis','lastPurchase']) && 'lastPurchase' in request.resource.data && receiptMatches(id)));
+      allow delete: if isAdmin() && visible(resource.data.cat);
+    }
+    match /sales/{id} {
+      allow read: if invoiceReader() || isAdmin() || (active() && me().role == 'cashier'
+        && resource.data.cashierUid == request.auth.uid);
+      allow create: if active();
+      allow update, delete: if isAdmin();
+      // Cashiers can report an action on their own saved invoice.
+      allow update: if active() && me().role == 'cashier'
+        && resource.data.cashierUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastPrintEventId', 'lastPrintedBy', 'printedAt', 'printStatus'])
+        && request.resource.data.lastPrintedBy == request.auth.uid
+        && request.resource.data.printedAt == request.time
+        && request.resource.data.lastPrintEventId is string
+        && request.resource.data.lastPrintEventId.matches('^[a-zA-Z0-9_-]{1,128}$')
+        && request.resource.data.lastPrintEventId != resource.data.get('lastPrintEventId', '')
+        && request.resource.data.printStatus in ['bluetooth_sent', 'system_completed', 'system_dialog_opened', 'whatsapp_opened'];
+    }
+    match /debts/{id} {
+      allow create: if active();
+      allow read, update, delete: if isAdmin();
+    }
+    match /closings/{id} {
+      allow read: if isAdmin() || (active() && resource.data.uid == request.auth.uid);
+      allow create: if active() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+    match /cheques/{id} { allow read, write: if isAdmin(); }
+    match /rateHistory/{id} { allow read, write: if isAdmin(); }
+  }
+}

@@ -1,3 +1,5 @@
+import {pushAction} from "./web-push.mjs";
+import {facebookAction} from "./facebook.mjs";
 import {management,telegram} from "./management.mjs";
 import {campaign} from "./campaigns.mjs";
 import {calendarDate} from "../ronza-metrics.js";
@@ -9,6 +11,20 @@ function unpack(v){
 }
 const denied=()=>{throw Object.assign(Error(),{status:403});};
 export async function agentRoute(env,input,uid,profile,read){
+  if(input.action==="agentUnpairStaff"){
+    if(profile.role!=="admin"||typeof input.uid!=="string"||!/^[a-zA-Z0-9_-]{1,128}$/.test(input.uid))denied();
+    const p=unpack({mapValue:await read("users/"+input.uid)});if(p.role!=="cashier")denied();
+    await env.DB.batch(["DELETE FROM agent_staff WHERE uid=?","DELETE FROM agent_pair WHERE uid=?","DELETE FROM agent_threads WHERE uid=?"].map(sql=>env.DB.prepare(sql).bind(input.uid)));return {ok:true};
+  }
+  if(input.action.startsWith("agentPush")){if(profile.role!=="admin")denied();return pushAction(env,input,uid);}
+  if(input.action==="agentInvestigation"){
+    if(profile.role!=="admin")denied();
+    return {latest:await env.DB.prepare("SELECT completed,body FROM ronza_investigation WHERE completed>0 ORDER BY slot DESC LIMIT 1").first()};
+  }
+  if(input.action.startsWith("agentFacebook")){
+    if(profile.role!=="admin")denied();
+    return facebookAction(env,input,uid);
+  }
   if(["agentChannels","agentPublish","agentFxBrief"].includes(input.action)){
     if(profile.role!=="admin")denied();
     const readProduct=async id=>{

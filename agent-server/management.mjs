@@ -1,4 +1,4 @@
-import {analyze, shiftDate, shiftStart, DAY, top, signals} from "../ronza-metrics.js";
+import {analyze, shiftDate, shiftStart, DAY, top, signals, departmentActions} from "../ronza-metrics.js";
 const num = n => Math.round(n).toLocaleString("en-US");
 const error = s => {throw Object.assign(Error(),{status:s});};
 const dayAt = ms=>new Date(ms).toISOString().slice(0,10);
@@ -39,7 +39,10 @@ export async function daily(env,documents,getToken,now=Date.now()){
   // A short lease allows the existing minute trigger to retry after an interruption.
   const claim=await env.DB.prepare("INSERT INTO agent_digest(day,lease) VALUES(?,?) ON CONFLICT(day) DO UPDATE SET lease=excluded.lease WHERE sent=0 AND lease<=?").bind(day,now+300000,now).run();
   if(!claim.meta.changes)return;
-  const sales=await salesForShift(documents,await getToken(env),day), a=analyze(sales);
+  const token=await getToken(env), previousDay=shiftDate(now-2*DAY);
+  const [sales,prior,unmet]=await Promise.all([salesForShift(documents,token,day),salesForShift(documents,token,previousDay),
+    env.DB.prepare("SELECT min(item) item,sum(qty) qty FROM agent_demand WHERE created>=? AND created<? GROUP BY lower(item) ORDER BY qty DESC LIMIT 2").bind(shiftStart(day),shiftStart(day)+DAY).all()]);
+  const a=analyze(sales),previous=analyze(prior);
   const lines=["تقرير وكيل رونزا | شفت "+day+" من ٨ صباحاً حتى ٨ صباحاً","الفواتير "+a.count+" • المبيعات "+num(a.revenue)+" ج • الآجل "+num(a.credit)+" ج",
     "مجمل الربح للبنود معلومة التكلفة "+num(a.gross)+" ج",
     ...top(a.departments,"revenue").map(x=>x.name+" • مبيعات "+num(x.revenue)+" ج • مجمل ربح معلوم "+num(x.gross)+" ج")];
@@ -55,8 +58,12 @@ export async function daily(env,documents,getToken,now=Date.now()){
     lines.push(beauty?"العروض: هل ندرس عرضاً على "+String(beauty.name||"صنف الكوزمتك").slice(0,90)+"؟ افحص المخزون وحد الحماية في صفحة المدير.":"العروض: راجع أصناف الكوزمتك بطيئة الحركة وحدد صنفاً بتكلفة موثقة.");
     lines.push("الحملات: طابق سعر المنشور مع سعر العرض الفعلي، ثم راقب ربح الوحدات المبيعة.");
   }
+  lines.push("خطة الشفت التالي مقارنة بشفت "+previousDay);
+  for(const [name,delta,action,measure] of departmentActions(a,previous))lines.push(name+" • "+delta+"؛ "+action+". المتابعة: "+measure+".");
+  for(const demand of unmet.results)lines.push("طلب غير مكتمل: "+demand.item+" × "+demand.qty+"؛ راجع سبب فقد البيع والتوفر اليوم.");
+  for(const [cat,row] of previous.departments)if(!a.departments.has(cat)&&row.revenue>0)lines.push(row.name+" لم يسجل مبيعات بعد أن حقق "+num(row.revenue)+" ج أمس. تحقق من توفر الأصناف وتسجيل الفواتير.");
   const text=lines.join("\n");
-  await telegram(env,env.TELEGRAM_CHAT_ID,text);
+  await telegram(env,env.TELEGRAM_CHAT_ID,text.slice(0,4050));
   await env.DB.prepare("UPDATE agent_digest SET sent=1,summary=? WHERE day=?").bind(text,day).run();
   const pref=await env.DB.prepare("SELECT tasks FROM agent_preference WHERE id=1").first();
   if(pref?.tasks){
@@ -190,4 +197,25 @@ export async function management(env,input,uid,profile,verifyCashier) {
     return {answer:answer.response};
   }
   error(400);
+}
+
+export async function investigate(env,documents,getToken,now=Date.now()){
+  const slot=Math.floor((now-shiftStart(shiftDate(now)))/(4*3600000))*4*3600000+shiftStart(shiftDate(now));
+  const db=env.DB;
+  const claim=await db.prepare("INSERT INTO ronza_investigation(slot,lease) VALUES(?,?) ON CONFLICT(slot) DO UPDATE SET lease=excluded.lease WHERE completed=0 AND lease<=?").bind(slot,now+300000,now).run();
+  if(!claim.meta.changes)return;
+  const token=await getToken(env),day=shiftDate(now);
+  const [sales,prior,lost]=await Promise.all([salesForShift(documents,token,day),salesForShift(documents,token,shiftDate(now-DAY)),
+    db.prepare("SELECT min(item) name,sum(qty) n FROM agent_demand WHERE created>=? AND created<? GROUP BY lower(item) ORDER BY n DESC LIMIT 3").bind(shiftStart(day),now).all()]);
+  const current=analyze(sales.filter(s=>Date.parse(s.createdAt)<now));
+  const previous=analyze(prior.filter(s=>Date.parse(s.createdAt)<now-DAY));
+  const report=["مراجعة الشفت "+day+" حتى "+new Date(now+7200000).toISOString().slice(11,16)+" بتوقيت الخرطوم.",
+    "الفواتير "+current.count+" مقابل "+previous.count+" في نفس الساعات أمس. المبيعات "+num(current.revenue)+" ج مقابل "+num(previous.revenue)+" ج."];
+  report.push(...signals(current,[],1).map(x=>x.text));
+  for(const [name,delta,action,measure] of departmentActions(current,previous))report.push(name+" · "+delta+". "+action+". تابع "+measure+".");
+  for(const [cat,row] of previous.departments)if(!current.departments.has(cat)&&row.revenue>0)report.push(row.name+" بلا مبيعات مسجلة حتى الآن. افحص توفر الأصناف وتسجيل فواتير القسم.");
+  for(const row of lost.results)report.push("طلب لم يكتمل على "+row.name+" بكمية "+row.n+". راجع التوفر والسعر قبل إعادة الطلب.");
+  if(!sales.length&&!prior.length)report.push("لا توجد فواتير في فترة المقارنة حتى الآن.");
+  await db.prepare("UPDATE ronza_investigation SET completed=?,body=? WHERE slot=?").bind(now,report.join("\n"),slot).run();
+  await db.prepare("DELETE FROM ronza_message WHERE created<?").bind(now-2*DAY).run();
 }
