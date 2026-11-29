@@ -328,26 +328,72 @@ function checkout() {
   const no = `${ymd(now).replace(/-/g, "").slice(2)}-${pad2(now.getHours())}${pad2(now.getMinutes())}${Math.floor(Math.random() * 90 + 10)}`;
   const sale = { no, items, subtotal, discount, total, cost, profit: total - cost, rate, pay, customer: pay === "credit" ? $("#cn").value.trim() : "", ref: pay === "transfer" ? $("#rf").value.trim() : "", phone: pay === "credit" ? $("#cph").value.replace(/\D/g, "") : "", cashier: S.profile.name, cashierUid: S.user.uid, day: ymd(now), month: ym(now) };
   const ref = doc(collection(db, "sales")), b = writeBatch(db);
+  const telegramKey=pendingTelegram+sale.cashierUid+":"+ref.id;
   b.set(ref, { ...sale, createdAt: serverTimestamp() });
   items.forEach(i => b.update(doc(db, "products", i.id), { qty: increment(-i.qty) }));
   if (pay === "credit") b.set(doc(collection(db, "debts")), { name: sale.customer, phone: sale.phone, amount: total, dueDate: $("#cd").value || "", paid: false, saleNo: no, createdAt: serverTimestamp() });
-  b.commit().catch(e => toast("تعذر الحفظ: " + e.message));
+  localStorage.setItem(telegramKey,"1");
+  const saved=b.commit();
+  saved.then(flushTelegramReceipts,e=>{localStorage.removeItem(telegramKey);toast("تعذر الحفظ: "+e.message);});
   S.cart = [];
-  showReceipt({ ...sale, at: now }, true); viewPOS();
+  showReceipt({ ...sale, id:ref.id, at: now,saved }, true); viewPOS();
 }
 
 /* ============ الفاتورة / واتساب / طباعة ============ */
-function waText(s) {
-  const d = toDate(s.at || s.createdAt);
-  return `🧾 *فاتورة ${s.no}* — ${S.settings.pharmacy}\n📅 ${fmtTime(d)}\n👤 الصيدلي: ${s.cashier}\n────────────\n` +
-    s.items.map(i => `• ${i.name} × ${i.qty} = ${nf(i.price * i.qty)}`).join("\n") +
-    `\n────────────\n${s.discount ? `خصم: ${nf(s.discount)} ج\n` : ""}💰 *الإجمالي: ${nf(s.total)} ج* (${(s.total / s.rate).toFixed(2)}$)\nسعر الدولار: ${nf(s.rate)}\nالدفع: ${payTxt(s)}${isAdmin() ? `\n📈 الربح: ${nf(s.profit)} ج` : ""}`;
+// Record each pending sale separately so concurrent tabs and offline sales can retry.
+const pendingTelegram = "ronza-telegram-pending:";
+let sendingTelegram = false;
+async function flushTelegramReceipts() {
+  const user=auth.currentUser;
+  if(sendingTelegram || !user || !navigator.onLine || S.profile?.uid!==user.uid) return;
+  sendingTelegram=true;
+  try {
+    const prefix=pendingTelegram+user.uid+":";
+    for(const key of Object.keys(localStorage).filter(k=>k.startsWith(prefix))) {
+      if(auth.currentUser?.uid!==user.uid) break;
+      try {
+        const saleId=key.slice(prefix.length);
+        const snap=await getDoc(doc(db,"sales",saleId));
+        if(!snap.exists() || snap.metadata.hasPendingWrites) continue;
+        const sale=snap.data();
+        if(sale.cashierUid!==user.uid) continue;
+        const image=await new Promise(resolve=>receiptCanvas(sale).toBlob(resolve,"image/jpeg",0.9));
+        if(!image || auth.currentUser?.uid!==user.uid) continue;
+        const response=await fetch("https://ronza-notifications.eljawaby.workers.dev/telegram?sale="+encodeURIComponent(saleId),{
+          method:"POST",headers:{Authorization:"Bearer "+await user.getIdToken(),"Content-Type":"image/jpeg"},body:image
+        });
+        if(response.ok && (await response.json()).result?.sent) localStorage.removeItem(key);
+      } catch { /* Keep the sale queued for the next connection or session. */ }
+    }
+  } finally {sendingTelegram=false;}
 }
+window.addEventListener("online",flushTelegramReceipts);
+setInterval(flushTelegramReceipts,30000);
 const waLink = (phone, text) => `https://wa.me/${String(phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(text)}`;
-function showReceipt(sale, autoPrint) {
+async function showReceipt(sale, autoPrint) {
+  const receiptOwner=auth.currentUser;
+  if(!receiptOwner || !sale?.id)return;
+  const cacheKey="ronza-shift-receipt:"+receiptOwner.uid+":"+sale.id;
+  let display;
+  try{
+    display=JSON.parse(localStorage.getItem(cacheKey));
+    if(!display){
+      if(sale.saved) await sale.saved;
+      const token=await receiptOwner.getIdToken();
+      const response=await fetch("https://ronza-notifications.eljawaby.workers.dev/invoice-number?sale="+encodeURIComponent(sale.id),{
+        method:"POST",headers:{Authorization:"Bearer "+token}
+      });
+      if(!response.ok)throw Error();
+      display=(await response.json()).result;
+      if(!display?.no)throw Error();
+      localStorage.setItem(cacheKey,JSON.stringify(display));
+    }
+  }catch{return toast("رقم الفاتورة بانتظار المزامنة. افتح الفاتورة من سجل المبيعات بعد الاتصال.");}
+  if(auth.currentUser?.uid!==receiptOwner.uid)return;
+  sale={...sale,storedNo:sale.no,no:display.no,shiftDay:display.shiftDay};
   const c = receiptCanvas(sale);
   const m = modal(`<h3>🧾 فاتورة ${esc(sale.no)}</h3><img class="rcpt" src="${c.toDataURL()}" style="width:260px">
-  <div class="row" style="flex-wrap:wrap"><button class="btn" id="rp">🖨 طباعة بلوتوث</button><button class="btn wa" id="rw">واتساب للمدير</button><button class="btn sec" id="rn">طباعة عادية</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
+  <div class="row" style="flex-wrap:wrap"><button class="btn" id="rp">🖨 طباعة بلوتوث</button><button class="btn sec" id="rn">طباعة عادية</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
   $("#rx", m).onclick = m.close;
   $("#rd", m) && ($("#rd", m).onclick = async () => {
     if (!confirm("حذف الفاتورة نهائياً وإرجاع كمياتها للمخزون؟")) return;
@@ -355,12 +401,11 @@ function showReceipt(sale, autoPrint) {
       const b = writeBatch(db);
       b.delete(doc(db, "sales", sale.id));
       sale.items.filter(i => S.products.some(p => p.id === i.id)).forEach(i => b.update(doc(db, "products", i.id), { qty: increment(i.qty) }));
-      S.debts.filter(d => d.saleNo === sale.no && !d.paid).forEach(d => b.delete(doc(db, "debts", d.id)));
+      S.debts.filter(d => d.saleNo === (sale.storedNo || sale.no) && !d.paid).forEach(d => b.delete(doc(db, "debts", d.id)));
       await b.commit(); m.close(); toast("تم حذف الفاتورة");
     } catch (e) { toast("تعذر الحذف: " + e.message); }
   });
   $("#rp", m).onclick = () => printReceipt(sale);
-  $("#rw", m).onclick = () => window.open(waLink(S.settings.adminPhone, waText(sale)), "_blank");
   $("#rn", m).onclick = () => printNormal(c, sale);
   if (autoPrint && PR.ch) printReceipt(sale);
 }
@@ -368,11 +413,8 @@ function showReceipt(sale, autoPrint) {
 /* ---- طباعة عادية ثم فتح واتساب المدير تلقائياً بنص الفاتورة ---- */
 function printNormal(c, sale) {
   const w = window.open(""); if (!w) return toast("المتصفح منع نافذة الطباعة — اسمح بالنوافذ المنبثقة");
-  const wa = S.settings.adminPhone ? waLink(S.settings.adminPhone, waText(sale)) : "";
-  w.document.write(`<body style="margin:0;text-align:center;font-family:Tahoma,Arial"><style>@media print{.noprint{display:none}}</style><img src="${c.toDataURL()}" style="width:300px" onload="print()">${wa ? `<p class="noprint"><a href="${wa}" style="display:inline-block;background:#25D366;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-size:16px">📲 إرسال الفاتورة للمدير (واتساب)</a></p>` : ""}</body>`);
+  w.document.write(`<body style="margin:0;text-align:center"><img src="${c.toDataURL()}" style="width:300px" onload="print()"></body>`);
   w.document.close();
-  if (wa) w.addEventListener("afterprint", () => { w.location.href = wa; }); // بعد الطباعة تُفتح رسالة واتساب جاهزة للمدير
-  else toast("أدخل رقم واتساب المدير في الإعدادات ليُرسل بعد الطباعة");
 }
 
 /* ---- طباعة بلوتوث (ESC/POS صورة، تدعم العربية) ---- */
@@ -423,7 +465,7 @@ function receiptCanvas(sale) {
   const wrap = (t, s, b) => { mc.font = font(s, b); const out = []; let cur = ""; for (const w of String(t).split(" ")) { const tr = cur ? cur + " " + w : w; if (mc.measureText(tr).width > W - 2 * P && cur) { out.push(cur); cur = w; } else cur = tr; } out.push(cur); return out; };
   const d = toDate(sale.at || sale.createdAt);
   if (LOGO_PR.complete && LOGO_PR.naturalWidth) { const lw = Math.min(W * 0.7, 280), lh = Math.round(lw * LOGO_PR.naturalHeight / LOGO_PR.naturalWidth); rows.push({ k: "img", lw, lh, h: lh + 8 }); }
-  center(S.settings.pharmacy, fs + 6, true); center(`فاتورة ${sale.no}`); center(fmtTime(d), fs - 4); center(`الصيدلي: ${sale.cashier}`, fs - 4); line();
+  center(S.settings.pharmacy, fs + 6, true); center(`فاتورة ${sale.no}`); if(sale.shiftDay) center(`شفت ${sale.shiftDay}`,fs-4); center(fmtTime(d), fs - 4); center(`الصيدلي: ${sale.cashier}`, fs - 4); line();
   sale.items.forEach(i => { wrap(i.name, fs, true).forEach(t => rows.push({ k: "r", t, s: fs, b: true, h: fs + 6 })); lr(`${i.qty} × ${nf(i.price)}`, nf(i.price * i.qty), fs - 2); });
   line();
   if (sale.discount) lr("الخصم", nf(sale.discount));
