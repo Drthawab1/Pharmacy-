@@ -1,3 +1,5 @@
+import {mountSalesPanel} from "./sales-panel.js";
+import {salesTrend} from "./sales-strategy.js";
 import {mountRiskPanel} from "./fx-panel.js";
 import {analyze,calendarDate,DAY,departmentActions,liveOffer,offers,shiftDate,shiftStart,signals,top} from "./ronza-metrics.js";
 const fmt=n=>Number(n).toLocaleString("en-US",{maximumFractionDigits:0});
@@ -12,7 +14,7 @@ const notesLabel={manager:"ملاحظة المدير",task:"مهمة",reply:"ر�
 export function mountAgent(root,ctx){
   root.className="agent";
   root.innerHTML=`<section class="card"><h2>وكيل رونزا</h2><div class="agent-period"><label>الفترة<select id="period"><option value="week">آخر ٧ شفتات</option><option value="today">الشفت الحالي</option><option value="month">هذا الشهر</option><option value="custom">فترة أختارها</option></select></label><label>من<input type="date" id="from"></label><label>إلى<input type="date" id="until"></label>${btn("apply","عرض")}</div><small id="fresh" role="status"></small></section>
-  <section class="card fx-panel" id="fx-panel"></section><section class="card"><h3>المبيعات والربح</h3><div class="agent-grid" id="totals"></div><p id="comparison"></p><div id="quality"></div><div id="cats"></div><details><summary>خطة عمل كل قسم</summary><div id="actions"></div></details></section>
+  <section class="card strategy-panel" id="sales-strategy"></section><section class="card fx-panel" id="fx-panel"></section><section class="card"><h3>المبيعات والربح</h3><div class="agent-grid" id="totals"></div><p id="comparison"></p><div id="quality"></div><div id="cats"></div><details><summary>خطة عمل كل قسم</summary><div id="actions"></div></details></section>
   <section class="card"><h3>هدف الشهر · ٢٥٬٠٠٠ دولار صافي</h3><div id="goal"></div><details><summary>تسجيل مصاريف الشهر وتسوياته</summary><label id="cost-label" for="expenses"></label><input type="number" min="0" step="0.01" id="expenses" placeholder="بالدولار">${btn("save-cost","حفظ المبلغ")}<p class="hint">أدخل المصاريف والمرتجعات والضرائب المستحقة غير المحتسبة في الفواتير مرة واحدة. تكلفة البضاعة محسوبة بالفعل.</p></details></section>
   <section class="card"><h3>أداء الصيادلة</h3><div id="people"></div><label>تفاصيل أصناف الصيدلي<select id="person"></select></label><div id="mix"></div></section>
   <section class="card"><h3>الأصناف</h3><label>رتّب حسب<select id="ranking"><option value="units">الكمية المبيعة</option><option value="invoices">عدد الفواتير التي ظهر فيها الصنف</option><option value="revenue">قيمة المبيعات</option><option value="gross">مجمل الربح المعلوم</option></select></label><div id="items"></div><h3>طلبات لم تكتمل</h3><div id="demand"></div></section>
@@ -22,6 +24,8 @@ export function mountAgent(root,ctx){
   <section class="card"><h3>مهام الصيادلة على تلقرام</h3><p class="hint">الصيدلي يربط حسابه من «مبيعاتي». يرسل الوكيل للمدير ملخص آخر شفت مكتمل يومياً.</p><label><input type="checkbox" id="auto"> إرسال مهمة متابعة بعد الشفت للصيادلة المرتبطين الذين سجّلوا مبيعات</label><label>الصيدلي<select id="recipient"></select></label><label>مهمة أو سؤال<textarea id="task" maxlength="1200" rows="2"></textarea></label>${btn("send","إرسال للصيدلي")} ${btn("refresh","تحديث المحادثات")}<div id="notes"></div></section><div id="agent-message" role="status"></div>`;
   const $=id=>root.querySelector("#"+id), alive=()=>root.isConnected&&ctx.active();
   const risk=mountRiskPanel($("fx-panel"),ctx);
+  const strategy=mountSalesPanel($("sales-strategy"),{inventory:()=>products(),policy:ctx.policy});
+  let trend=[],elapsed=0;
   let current, previous, monthly, filter, unmet=[], cached=true, costs=null, costsLoaded=false, remote={staff:[],notes:[]}, channels=null, generation=0, stop=()=>{};
   const say=t=>ctx.toast(t);
   const err=e=>e.message||"تعذر الاتصال. جرّب مرة أخرى.";
@@ -42,6 +46,10 @@ export function mountAgent(root,ctx){
     const nextMonth=Date.parse(end.slice(0,7)+"-01T06:00:00Z");const d=new Date(nextMonth);d.setUTCMonth(d.getUTCMonth()+1);
     const daysLeft=Math.max(0,(d.getTime()-Math.min(Date.now(),shiftStart(end)+DAY))/DAY);
     $("goal").innerHTML='<p>من أول شفت في '+esc(end.slice(0,7))+' حتى '+esc(end)+'</p><div class="agent-grid">'+card("مجمل الربح المحسوب بسعر كل فاتورة",usd(monthly.grossUSD))+card("الصافي بعد المصاريف المسجلة",actual===null?"بانتظار اكتمال البيانات":usd(actual))+(actual!==null?card("المتبقي للهدف",usd(Math.max(0,25000-actual)))+(daysLeft>0?card("صافي الربح المطلوب يومياً فيما تبقى",usd(Math.max(0,25000-actual)/daysLeft)):""):"")+'</div>';
+    if(actual!==null){
+      const pct=actual/25000*100;
+      $("goal").insertAdjacentHTML("beforeend",'<label class="strategy-goal">نسبة تحقيق الهدف '+esc(pct.toLocaleString("ar-EG",{maximumFractionDigits:1}))+'٪ <progress max="100" value="'+Math.max(0,Math.min(100,pct))+'"></progress></label>');
+    }
     if(!complete)$("goal").insertAdjacentHTML("beforeend","<p>راجع الفواتير المستبعدة وتكاليف البنود وأسعار الصرف الناقصة قبل اعتماد الصافي.</p>");
     else if(costs===null)$("goal").insertAdjacentHTML("beforeend","<p>"+(costsLoaded?"أدخل المصاريف المتراكمة حتى نهاية الفترة لحساب المسافة إلى الهدف.":"تعتمد قراءة الصافي على مزامنة سجل المصاريف.")+"</p>");
     $("cost-label").textContent="إجمالي المصاريف والتسويات من أول الشهر حتى "+end;
@@ -111,6 +119,9 @@ export function mountAgent(root,ctx){
     void autoOffer();
     if(!box.childElementCount)box.textContent="ما في صنف مؤهل بالشروط الحالية. راجع التكلفة والمخزون أو غيّر شروط العرض.";
   }
+  function drawStrategy(){
+    strategy.render(current?{current,previous,trend,filter,cached,unmet,elapsed}:null);
+  }
   function draw(){
     if(!current||!alive())return;
     const a=current;
@@ -124,7 +135,7 @@ export function mountAgent(root,ctx){
     for(const u of names)if(u.role==="cashier"&&!u.disabled&&!a.staff.has(u.id))staff.push([u.id,{name:u.name||u.username,units:0,revenue:0,gross:0,invoices:0}]);
     $("people").innerHTML=table(["الصيدلي","فواتير","وحدات","مبيعات","مجمل ربح معلوم"],staff.map(([,x])=>[x.name,fmt(x.invoices),fmt(x.units),sdg(x.revenue),sdg(x.gross)]))+"<p class='hint'>تُقرأ هذه النتائج مع ساعات الحضور وحركة الزبائن وتوفر الأصناف. القرار الوظيفي للمدير.</p>";
     const chosen=$("person").value;$("person").replaceChildren(...staff.map(([id,p])=>new Option(p.name,id)));if(staff.some(([id])=>id===chosen))$("person").value=chosen;
-    drawPerson();drawItems();showGoal();drawOffers();
+    drawPerson();drawItems();showGoal();drawOffers();drawStrategy();
     const rec=signals(a,products(),filter.days);$("checks").innerHTML=rec.length?"<ul>"+rec.map(x=>"<li>"+esc(x.text)+"</li>").join("")+"</ul>":"لم تظهر تنبيهات من قواعد التكلفة والهامش وتغطية المخزون في الفترة.";
   }
   function period(){
@@ -134,18 +145,19 @@ export function mountAgent(root,ctx){
     if(days>366)return say("اختر فترة أقصاها سنة في كل تقرير.");
     const gen=++generation;stop();unmet=[];filter={from,to,days};current=previous=monthly=null;costs=null;costsLoaded=false;$("expenses").value="";$("fresh").textContent="جارٍ قراءة فواتير الفترة…";
     for(const id of ["totals","comparison","quality","cats","goal","people","mix","items","checks","promos","outcomes","actions","answer"])$(id).replaceChildren();
-    $("person").replaceChildren();
+    $("person").replaceChildren();drawStrategy();
     $("demand").textContent="جارٍ قراءة الطلبات غير المكتملة…";
-    ctx.api("agentDemand",{from,to}).then(r=>{if(gen!==generation||!alive())return;unmet=r.rows;$("demand").innerHTML=r.rows.length?table(["الصنف","السبب","عدد الطلبات","الكمية المطلوبة"],r.rows.map(x=>[x.item,({stock:"نفاد",catalog:"غير مدرج",price:"السعر"})[x.reason],x.requests,fmt(x.units)])):"لم يسجل الفريق طلبات غير مكتملة في الفترة.";}).catch(()=>{if(gen===generation&&alive())$("demand").textContent="تعذرت قراءة سجل الطلبات.";});
+    ctx.api("agentDemand",{from,to}).then(r=>{if(gen!==generation||!alive())return;unmet=r.rows;drawStrategy();$("demand").innerHTML=r.rows.length?table(["الصنف","السبب","عدد الطلبات","الكمية المطلوبة"],r.rows.map(x=>[x.item,({stock:"نفاد",catalog:"غير مدرج",price:"السعر"})[x.reason],x.requests,fmt(x.units)])):"لم يسجل الفريق طلبات غير مكتملة في الفترة.";}).catch(()=>{if(gen===generation&&alive())$("demand").textContent="تعذرت قراءة سجل الطلبات.";});
     ctx.api("agentCosts",{day:to}).then(r=>{if(gen===generation&&alive()){costs=r.amount;costsLoaded=true;$("expenses").value=costs??"";showGoal();}}).catch(()=>{});
     stop=ctx.watch(Math.min(start-days*DAY,month),end,s=>{
       if(gen!==generation||!alive())return;
       const now=Date.now(),cut=Math.min(end,now);
       const rows=s.docs.map(d=>d.data()).filter(r=>r.createdAt?.toMillis);
       const range=(lo,hi)=>rows.filter(r=>{const t=r.createdAt.toMillis();return t>=lo&&t<hi;});
+      elapsed=(cut-start)/DAY;trend=salesTrend(rows,from,days,cut);
       cached=s.metadata.fromCache;current=analyze(range(start,cut));previous=analyze(range(start-days*DAY,cut-days*DAY));monthly=analyze(range(month,cut));
       $("fresh").textContent=(cached?"نسخة الجهاز؛ بانتظار مزامنة الخادم":"بيانات الفواتير متزامنة")+" · الشفت يبدأ ٨ صباحاً بتوقيت الخرطوم";draw();
-    },()=>{if(alive()&&gen===generation){current=null;$("fresh").textContent="تعذرت قراءة فواتير الفترة؛ تحقق من اتصال حساب المدير وأعد العرض.";}}); 
+    },()=>{if(alive()&&gen===generation){current=null;drawStrategy();$("fresh").textContent="تعذرت قراءة فواتير الفترة؛ تحقق من اتصال حساب المدير وأعد العرض.";}});
   }
   function drawTeam(){
     const users=ctx.users(), mapped=new Map(users.map(u=>[u.id,u.name||u.username]));
@@ -171,6 +183,8 @@ export function mountAgent(root,ctx){
     const a=current, summary={from:filter.from,until:filter.to,invoices:a.count,salesSDG:a.revenue,priorSalesSDG:previous.revenue,knownGrossSDG:a.gross,missingCostLines:a.missingCost,excludedInvoices:a.invalid,missingRates:a.missingRate,monthKnownGrossUSD:monthly.grossUSD,monthHasMissingData:!!(monthly.missingCost||monthly.invalid||monthly.missingRate),monthExpensesUSD:costs,
       departments:top(a.departments,"revenue"),topItems:top(a.products).slice(0,6).map(x=>({name:x.name,units:x.units,revenue:x.revenue})),operations:signals(a,products(),filter.days).map(x=>x.text)};
     summary.selectedProductFX=risk.context();
+    const strategyContext={salesActions:strategy.advice(),campaignSimulation:strategy.scenario()};
+    if(JSON.stringify({...summary,...strategyContext}).length<4000)Object.assign(summary,strategyContext);
     summary.unmetDemand=unmet.slice(0,4).map(x=>({item:x.item,qty:x.units,reason:x.reason}));
     const person=$("include-person").checked&&current.staff.get($("person").value);
     if(person)summary.selectedPharmacist={invoices:person.invoices,units:person.units,sales:person.revenue,knownGross:person.gross,missingCosts:person.missing,priorSales:previous.staff.get($("person").value)?.revenue??null,items:top(person.items).slice(0,5).map(x=>({item:x.name.slice(0,60),units:x.units,category:x.cat}))};
