@@ -1,7 +1,8 @@
+import {activePrice, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, serverTimestamp, increment, writeBatch, limit, runTransaction } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import {calendarDate, liveOffer, offerPrice} from "./ronza-metrics.js";
+import {calendarDate, offerPrice} from "./ronza-metrics.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 /* ============ تهيئة ============ */
@@ -45,9 +46,10 @@ const catMarkup = c => { const v = S.settings[CATS[c].key]; return v === undefin
 const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
 /* الإدخال بالجنيه ويُحفظ مقابله بالدولار بسعر يوم الإدخال؛ سعر البيع = الدولار × سعر اليوم فيتحرك مع تغيّر الدولار */
 const p6 = v => Math.round((Number(v) || 0) * 1e6) / 1e6;
-const basePrice = p => (Number(p.priceUSD) > 0 && Number(S.settings.rate) > 0) ? roundTo(Number(p.priceUSD) * Number(S.settings.rate)) : (Number(p.priceSDG) || 0);
+const basePrice = p => baseAt(p,S.settings);
 const costOf = p => (Number(p.costUSD) > 0 && Number(S.settings.rate) > 0) ? Number(p.costUSD) * Number(S.settings.rate) : (Number(p.costSDG) || 0);
-const priceSDG = p => liveOffer(p,basePrice(p),costOf(p))?.price ?? basePrice(p);
+const priceSDG = p => activePrice(p,S.settings,calendarDate()).price;
+let checkingOut = false;
 let agentView = null;
 const toUSD = v => (Number(S.settings.rate) > 0 ? (Number(v) || 0) / Number(S.settings.rate) : 0);
 const payTxt = s => s.pay === "credit" ? "آجل — " + (s.customer || "") : s.pay === "transfer" ? "تحويل" + (s.ref ? " (" + s.ref + ")" : "") : "نقدي";
@@ -227,7 +229,7 @@ function showApp() {
   $("#root").innerHTML = `<header><img src="logo-mark.png" alt="" style="height:30px;width:30px;background:#fff;border-radius:8px;padding:2px;object-fit:contain"><h1 id="phName">${esc(S.settings.pharmacy)}</h1>
   <span class="badge" id="rateBadge">${S.settings.rate ? `1$ = ${nf(S.settings.rate)} ج` : "⚠ أدخل سعر الدولار"}</span>
   ${isAdmin() ? `<button class="btn sec sm" id="bell"></button>` : ""}<button class="btn sec sm" id="prBtn">🖨 ${esc(localStorage.printerName || "طابعة")}</button>
-  <span class="badge">${esc(S.profile.name)}</span><span class="badge hide" id="net" style="background:#c62828">🔴 بدون إنترنت — الفواتير تُحفظ وتُرسل لاحقاً</span><button class="btn sec sm" id="out">خروج</button></header>
+  <span class="badge">${esc(S.profile.name)}</span><span class="badge hide" id="net" style="background:#c62828">🔴 بدون إنترنت — السلة محفوظة حتى التحقق من سعر البيع</span><button class="btn sec sm" id="out">خروج</button></header>
   <nav>${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === S.tab ? "on" : ""}">${l}${k === "alerts" ? `<span id="albadge" style="background:#c62828;color:#fff;border-radius:10px;padding:0 6px;font-size:11px;margin-right:4px;display:none"></span>` : ""}</button>`).join("")}</nav><main id="main"></main>`;
   $("#out").onclick = () => { S.cart = []; try { localStorage.cart = "[]"; } catch { } signOut(auth); };
   const net = () => $("#net")?.classList.toggle("hide", navigator.onLine); window.ononline = net; window.onoffline = net; net();
@@ -267,20 +269,22 @@ function rateModal(auto) {
 
 /* ============ الكاشير ============ */
 function viewPOS() {
+  $("#main").inert=checkingOut;
   $("#main").innerHTML = `<div class="pos"><section class="card"><div class="row"><input id="q" placeholder="ابحث في الأدوية والكوزمتك والدليفري أو امسح الباركود" autocomplete="off"><button class="btn" id="cam">📷</button></div><button class="btn sec sm" id="lost-sale" style="margin-top:6px">تسجيل طلب لم يكتمل</button><div id="res" class="list" style="margin-top:6px"></div></section>
   <section class="card"><h3>الفاتورة</h3><div id="cart"></div>
-  <div class="row"><div><label>خصم (ج)</label><input id="disc" type="number" inputmode="decimal" value="0"></div>
+  <div class="row"><div><label>خصم (ج)</label><input id="disc" type="number" min="0" step="0.01" inputmode="decimal" value="0"></div>
   <div><label>الدفع</label><select id="pay"><option value="transfer">تحويل</option><option value="cash">نقدي</option><option value="credit">آجل (دين)</option></select></div></div>
   <div id="refBox"><label>رقم / مرجع التحويل (اختياري)</label><input id="rf"></div>
   <div id="creditBox" class="hide"><label>اسم العميل</label><input id="cn"><label>هاتف العميل</label><input id="cph" inputmode="tel"><label>تاريخ السداد</label><input id="cd" type="date"></div>
-  <div class="total" id="tot">0 ج</div><button class="btn big" id="co">✔ إتمام البيع وطباعة</button></section></div>`;
+  <p id="fx-check" role="status"></p><div class="total" id="tot">0 ج</div><button class="btn big" id="co">✔ إتمام البيع وطباعة</button></section></div>`;
   const q = $("#q");
   const results = () => {
     const t = q.value.trim().toLowerCase();
     const list = S.products.filter(p => !t || (p.name || "").toLowerCase().includes(t) || (p.barcode || "").includes(t)).slice(0, 40);
     $("#res").innerHTML = list.map(p => {
       const dl = p.expiry ? daysLeft(p.expiry) : 999;
-      return `<div data-id="${p.id}"><span>${CATS[catOf(p)].icon} ${esc(p.name)}<small>${p.barcode ? esc(p.barcode) + " • " : ""}مخزون: ${p.qty ?? 0}${dl <= (S.settings.warnDays || 60) ? ` <span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : "ينتهي بعد " + dl + " يوم"}</span>` : ""}</small></span><b>${nf(priceSDG(p))} ج</b></div>`;
+      const paused=p.agentOffer?.until>=calendarDate()&&!activePrice(p,S.settings,calendarDate()).offer;
+      return `<div data-id="${p.id}"><span>${CATS[catOf(p)].icon} ${esc(p.name)}<small>${p.barcode ? esc(p.barcode) + " • " : ""}مخزون: ${p.qty ?? 0}${paused?" • العرض معلّق، السعر المعروض عادي":""}${dl <= (S.settings.warnDays || 60) ? ` <span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : "ينتهي بعد " + dl + " يوم"}</span>` : ""}</small></span><b>${nf(priceSDG(p))} ج</b></div>`;
     }).join("") || `<div style="justify-content:center;color:var(--mut)">لا نتائج</div>`;
     $("#res").querySelectorAll("[data-id]").forEach(d => d.onclick = () => { addToCart(d.dataset.id); });
   };
@@ -291,8 +295,8 @@ function viewPOS() {
     beep(); cart();
   };
   const cartTotals = () => {
-    const sub = S.cart.reduce((a, c) => { const p = S.products.find(x => x.id === c.id); return a + (p ? priceSDG(p) * c.qty : 0); }, 0);
-    const d = Math.max(0, Number($("#disc")?.value) || 0); return { sub, d, total: Math.max(0, sub - d) };
+    const disc=$("#disc");
+    return quoteCart(S.cart,id=>S.products.find(p=>p.id===id),S.settings,(disc.validity.badInput||disc.validity.stepMismatch)?NaN:Number(disc.value),calendarDate());
   };
   const cart = () => {
     $("#cart").innerHTML = S.cart.map(c => {
@@ -301,7 +305,10 @@ function viewPOS() {
     }).join("") || `<p style="color:var(--mut);text-align:center">السلة فارغة</p>`;
     $("#cart").querySelectorAll("[data-m]").forEach(b => b.onclick = () => { const c = S.cart.find(x => x.id === b.dataset.m); if (--c.qty <= 0) S.cart = S.cart.filter(x => x !== c); cart(); });
     $("#cart").querySelectorAll("[data-p]").forEach(b => b.onclick = () => { S.cart.find(x => x.id === b.dataset.p).qty++; cart(); });
-    $("#tot").textContent = nf(cartTotals().total) + " ج";
+    const quote=cartTotals();
+    $("#tot").textContent = quote.reason ? "راجع الفاتورة" : formatFX(quote.total)+" ج";
+    $("#fx-check").textContent = S.cart.length ? quote.reason || "أقصى خصم إضافي آمن لهذه الفاتورة "+formatFX(quote.maxDiscount)+" ج" : "";
+    $("#co").disabled = checkingOut || !!quote.reason || !S.cart.length;
     try { localStorage.cart = JSON.stringify(S.cart); } catch { }
   };
   $("#lost-sale").onclick=()=>{
@@ -330,28 +337,52 @@ function viewPOS() {
   S.refresh(); q.focus();
 }
 
-function checkout() {
-  if (!S.cart.length) return toast("السلة فارغة");
-  const rate = Number(S.settings.rate); if (!rate) return toast("أدخل سعر الدولار أولاً");
-  const items = S.cart.map(c => { const p = S.products.find(x => x.id === c.id); return { id: p.id, name: p.name, cat: catOf(p), qty: c.qty, price: priceSDG(p), cost: costOf(p), ...(liveOffer(p,basePrice(p),costOf(p)) ? { offerId:p.agentOffer.id, basePrice:basePrice(p) } : {}) }; });
-  const subtotal = items.reduce((a, i) => a + i.price * i.qty, 0);
-  const discount = Math.max(0, Number($("#disc").value) || 0), total = Math.max(0, subtotal - discount);
-  const cost = items.reduce((a, i) => a + (i.cost || 0) * i.qty, 0);
-  const pay = $("#pay").value;
-  if (pay === "credit" && !$("#cn").value.trim()) return toast("اكتب اسم العميل للبيع الآجل");
-  const now = new Date();
-  const no = `${ymd(now).replace(/-/g, "").slice(2)}-${pad2(now.getHours())}${pad2(now.getMinutes())}${Math.floor(Math.random() * 90 + 10)}`;
-  const sale = { no, items, subtotal, discount, total, cost, profit: total - cost, rate, pay, customer: pay === "credit" ? $("#cn").value.trim() : "", ref: pay === "transfer" ? $("#rf").value.trim() : "", phone: pay === "credit" ? $("#cph").value.replace(/\D/g, "") : "", cashier: S.profile.name, cashierUid: S.user.uid, day: ymd(now), month: ym(now) };
-  const ref = doc(collection(db, "sales")), b = writeBatch(db);
-  const telegramKey=pendingTelegram+sale.cashierUid+":"+ref.id;
-  b.set(ref, { ...sale, createdAt: serverTimestamp() });
-  items.forEach(i => b.update(doc(db, "products", i.id), { qty: increment(-i.qty) }));
-  if (pay === "credit") b.set(doc(collection(db, "debts")), { name: sale.customer, phone: sale.phone, amount: total, dueDate: $("#cd").value || "", paid: false, saleNo: no, createdAt: serverTimestamp() });
-  localStorage.setItem(telegramKey,"1");
-  const saved=b.commit();
-  saved.then(flushTelegramReceipts,e=>{localStorage.removeItem(telegramKey);toast("تعذر الحفظ: "+e.message);});
-  S.cart = [];
-  showReceipt({ ...sale, id:ref.id, at: now,saved }, true); viewPOS();
+async function checkout() {
+  if(checkingOut || !S.cart.length)return;
+  const uid=auth.currentUser?.uid,host=$("#main"),day=calendarDate(),discount=Number($("#disc").value);
+  if(!uid || !$("#disc").validity.valid)return toast("أدخل خصماً موجباً أو صفراً، حتى منزلتين عشريتين.");
+  const order=S.cart.map(({id,qty})=>({id,qty}));
+  const shown=quoteCart(order,id=>S.products.find(p=>p.id===id),S.settings,discount,day);
+  if(shown.reason)return toast(shown.reason);
+  const pay=$("#pay").value, customer=pay==="credit"?$("#cn").value.trim():"", phone=pay==="credit"?$("#cph").value.replace(/\D/g,""):"";
+  const transfer=pay==="transfer"?$("#rf").value.trim():"",due=pay==="credit"?$("#cd").value:"";
+  if(pay==="credit"&&!customer)return toast("اكتب اسم العميل للبيع الآجل");
+  const now=new Date(),number=ymd(now).replace(/-/g,"").slice(2)+"-"+pad2(now.getHours())+pad2(now.getMinutes())+Math.floor(Math.random()*90+10);
+  const ref=doc(collection(db,"sales")), debt=pay==="credit"?doc(collection(db,"debts")):null;
+  const ownerName=S.profile.name, products=order.map(i=>doc(db,"products",i.id));
+  const cartKey=JSON.stringify(order);
+  checkingOut=true;host.inert=true;$("#co").disabled=true;
+  let committed;
+  try{
+    committed=await runTransaction(db,async tx=>{
+      const [cfg,...docs]=await Promise.all([tx.get(doc(db,"settings","main")),...products.map(p=>tx.get(p))]);
+      if(auth.currentUser?.uid!==uid)throw Error("تغير حساب المستخدم.");
+      const settings=cfg.data()||{}, inventory=new Map(docs.map(d=>[d.id,d.data()]));
+      const checked=quoteCart(order,id=>inventory.get(id),settings,discount,calendarDate());
+      if(checked.reason)throw Error(checked.reason);
+      if(checked.lines.some((l,i)=>l.price!==shown.lines[i].price || l.offer?.id!==shown.lines[i].offer?.id))
+        throw Error("تغيّر سعر صنف أثناء البيع. راجع السعر الجديد ثم أكّد الفاتورة.");
+      const items=checked.lines.map(l=>{
+        const p=inventory.get(l.id);
+        const cost=Number(p.costUSD)>0?Number(p.costUSD)*Number(settings.rate):Number(p.costSDG);
+        return {id:l.id,name:l.name,cat:catOf(p),qty:l.qty,price:l.price,cost,
+          protectedCost:l.fx.floor,minimumNet:l.minimum,...(l.offer?{offerId:l.offer.id,basePrice:l.base}:{})};
+      });
+      const cost=items.reduce((n,i)=>n+i.cost*i.qty,0);
+      const sale={no:number,rate:Number(settings.rate),fxBufferPct:Number(settings.fxBufferPct||0),items,subtotal:checked.subtotal,discount,total:checked.total,cost,profit:checked.total-cost,pay,customer,phone,ref:transfer,cashier:ownerName,cashierUid:uid,day:ymd(now),month:ym(now)};
+      tx.set(ref,{...sale,createdAt:serverTimestamp()});
+      items.forEach((i,n)=>tx.update(products[n],{qty:increment(-i.qty)}));
+      if(debt)tx.set(debt,{name:customer,phone,amount:sale.total,dueDate:due,paid:false,saleNo:number,createdAt:serverTimestamp()});
+      return sale;
+    });
+  }catch(e){
+    if(auth.currentUser?.uid===uid)toast(e.code?"تعذر اعتماد البيع من الخادم. السلة محفوظة؛ تحقق من الاتصال وأعد المحاولة.":e.message);
+  }finally{checkingOut=false;host.inert=false;if(S.tab==="pos" && $("#main") && auth.currentUser?.uid===uid){$("#main").inert=false;S.refresh?.();}}
+  if(!committed || auth.currentUser?.uid!==uid)return;
+  if(JSON.stringify(S.cart.map(({id,qty})=>({id,qty})))===cartKey){S.cart=[];try{localStorage.cart="[]";}catch{}}
+  try{localStorage.setItem(pendingTelegram+uid+":"+ref.id,"1");}catch{}
+  flushTelegramReceipts();
+  if(host.isConnected && S.tab==="pos"){viewPOS();showReceipt({...committed,id:ref.id,at:now},true);}
 }
 
 /* ============ الفاتورة / واتساب / طباعة ============ */
@@ -481,12 +512,12 @@ function receiptCanvas(sale) {
   const d = toDate(sale.at || sale.createdAt);
   if (LOGO_PR.complete && LOGO_PR.naturalWidth) { const lw = Math.min(W * 0.7, 280), lh = Math.round(lw * LOGO_PR.naturalHeight / LOGO_PR.naturalWidth); rows.push({ k: "img", lw, lh, h: lh + 8 }); }
   center(S.settings.pharmacy, fs + 6, true); center(`فاتورة ${sale.no}`); if(sale.shiftDay) center(`شفت ${sale.shiftDay}`,fs-4); center(fmtTime(d), fs - 4); center(`الصيدلي: ${sale.cashier}`, fs - 4); line();
-  sale.items.forEach(i => { wrap(i.name, fs, true).forEach(t => rows.push({ k: "r", t, s: fs, b: true, h: fs + 6 })); lr(`${i.qty} × ${nf(i.price)}`, nf(i.price * i.qty), fs - 2); });
+  sale.items.forEach(i => { wrap(i.name, fs, true).forEach(t => rows.push({ k: "r", t, s: fs, b: true, h: fs + 6 })); lr(`${i.qty} × ${formatFX(i.price)}`, formatFX(i.price * i.qty), fs - 2); });
   line();
-  if (sale.discount) lr("الخصم", nf(sale.discount));
-  lr("الإجمالي", nf(sale.total) + " ج", fs + 4, true);
+  if (sale.discount) lr("الخصم", formatFX(sale.discount));
+  lr("الإجمالي", formatFX(sale.total) + " ج", fs + 4, true);
   lr("بالدولار", (sale.total / sale.rate).toFixed(2) + " $", fs - 2);
-  center(`سعر الدولار: ${nf(sale.rate)}`, fs - 4);
+  center(`سعر الدولار: ${formatFX(sale.rate)}`, fs - 4);
   center(`الدفع: ${payTxt(sale)}`, fs - 2, sale.pay === "credit");
   line(); center("شكراً لزيارتكم — الله يشفيكم", fs - 2); rows.push({ k: "d", h: 20 });
   const c = document.createElement("canvas"); c.width = W; c.height = rows.reduce((a, r) => a + r.h, 10);
@@ -547,6 +578,7 @@ function productModal(p, bc = "", cat0 = "med") {
   const adm = isAdmin(), lock = p && !adm, cat = p ? catOf(p) : cat0;
   const c0 = p ? r2(costOf(p)) : "", pr0 = p ? r2(basePrice(p)) : "";
   const initM = p ? (p.markup ?? (c0 > 0 && pr0 > 0 ? Math.round((pr0 / c0 - 1) * 1000) / 10 : "")) : catMarkup(cat);
+  let costChanged = !p;
   let dirty = !p; // لا نعيد حساب الدولار إن لم تتغير التكلفة/السعر
   const m = modal(`<h3>${p ? "تعديل صنف" : "صنف جديد"}</h3>${lock ? `<p style="font-size:13px;color:var(--mut)">الصيدلي يستطيع تعديل الكمية فقط.</p>` : ""}
   <label>القسم</label><select id="fcat" ${lock ? "disabled" : ""}>${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === cat ? "selected" : ""}>${v.icon} ${v.label}</option>`).join("")}</select>
@@ -567,21 +599,41 @@ function productModal(p, bc = "", cat0 = "med") {
   };
   const fromMarkup = () => { const c = Number($("#fc", m).value); if (c > 0 && $("#fm", m).value !== "") { const x = c * (1 + Number($("#fm", m).value) / 100); $("#fp", m).value = roundTo(x) || r2(x); } upd(); };
   const fromPrice = () => { const c = Number($("#fc", m).value), pr = Number($("#fp", m).value); if (c > 0 && pr > 0) $("#fm", m).value = Math.round((pr / c - 1) * 1000) / 10; upd(); };
-  $("#fc", m).oninput = () => { dirty = true; fromMarkup(); }; $("#fm", m).oninput = () => { dirty = true; fromMarkup(); }; $("#fp", m).oninput = () => { dirty = true; fromPrice(); }; upd();
+  $("#fc", m).oninput = () => { costChanged = true; dirty = true; fromMarkup(); }; $("#fm", m).oninput = () => { dirty = true; fromMarkup(); }; $("#fp", m).oninput = () => { dirty = true; fromPrice(); }; upd();
   $("#fcat", m).onchange = () => { if (!p) { $("#fm", m).value = catMarkup($("#fcat", m).value); fromMarkup(); } }; // نسبة الربح حسب القسم
   $("#fs", m) && ($("#fs", m).onclick = () => scan(c => $("#fb", m).value = c));
   $("#fx", m).onclick = m.close;
   $("#fdel", m) && ($("#fdel", m).onclick = async () => { if (confirm("حذف الصنف؟")) { await deleteDoc(doc(db, "products", p.id)); m.close(); } });
-  $("#fok", m).onclick = async () => {
+  $("#fok", m).onclick = async e => {
+    const button=e.currentTarget;
     const name = $("#fn", m).value.trim(), barcode = $("#fb", m).value.trim(), qty = Number($("#fq", m).value) || 0;
     if (lock) { updateDoc(doc(db, "products", p.id), { qty }).catch(e => toast(e.message)); m.close(); return; }
     if (!name) return toast("اكتب الاسم");
     if (barcode && S.products.some(x => x.barcode === barcode && x.id !== p?.id)) return toast("هذا الباركود مسجل لصنف آخر");
     const costS = Number($("#fc", m).value) || 0, priceS = Number($("#fp", m).value) || 0, rt = Number(S.settings.rate) || 0;
-    if (dirty && !rt) return toast("أدخل سعر الدولار أولاً (من الشارة أعلى الشاشة)");
-    const data = { name, barcode, cat: $("#fcat", m).value, ...(dirty ? { costUSD: p6(costS / rt), priceUSD: p6(priceS / rt) } : {}), markup: Number($("#fm", m).value) || 0, qty, expiry: $("#fe", m).value || "" };
-    (p ? updateDoc(doc(db, "products", p.id), data) : addDoc(collection(db, "products"), { ...data, createdAt: serverTimestamp() })).catch(e => toast(e.message));
-    m.close(); toast("تم الحفظ");
+    if(dirty&&(!(rt>0)||!(costS>0)||!(priceS>0)))return toast("أدخل تكلفة وسعر بيع وسعر صرف أكبر من صفر.");
+    const data={name,barcode,cat:$("#fcat",m).value,markup:Number($("#fm",m).value)||0,qty,expiry:$("#fe",m).value||""};
+    const ref=p?doc(db,"products",p.id):doc(collection(db,"products"));
+    button.disabled=true;
+    try{
+      await runTransaction(db,async tx=>{
+        const cfg=await tx.get(doc(db,"settings","main"));
+        if(dirty&&Number(cfg.data()?.rate)!==rt)throw Error("تغيّر سعر الدولار. أعد فتح الصنف لمراجعة الأرقام.");
+        const record=dirty?entryRecord(costS,priceS,rt,calendarDate()):null;
+        const prices=dirty?{priceUSD:record.priceUSD}:{};
+        if(costChanged)Object.assign(prices,{costUSD:record.costUSD,costSDG:costS,purchaseBasis:record});
+        if(p){
+          const old=await tx.get(ref);
+          if(!old.exists())throw Error("تم حذف الصنف.");
+          const prior=old.data();
+          if(dirty&&(prior.costUSD!==p.costUSD||prior.priceUSD!==p.priceUSD||prior.costSDG!==p.costSDG))throw Error("تغيرت تكلفة الصنف أو سعره. افتحه مجدداً.");
+          if(prior.qty!==p.qty && qty!==Number(p.qty))throw Error("تغيّر المخزون. راجع الكمية الحالية.");
+          const edits={...data,...prices};if(qty===Number(p.qty))delete edits.qty;
+          tx.update(ref,edits);
+        }else tx.set(ref,{...data,...prices,firstEntry:{...record,source:"entry"},createdAt:serverTimestamp()});
+      });
+      m.close();toast("تم حفظ الصنف");
+    }catch(err){toast(err.code?"تعذر حفظ الصنف. تحقق من الاتصال.":err.message);}finally{button.disabled=false;}
   };
 }
 
@@ -669,7 +721,18 @@ async function viewAgent(){
     const {mountAgent}=await import("./ronza-agent.js");
     if(!active())return;
     const productRef=id=>doc(db,"products",id);
-    agentView=mountAgent(host,{active,api:agentAPI,toast,products:()=>S.products,users:()=>S.users,base:basePrice,cost:costOf,
+    agentView=mountAgent(host,{active,api:agentAPI,toast,products:()=>S.products,users:()=>S.users,base:basePrice,cost:p=>exposure(p,S.settings).floor??0,
+      fxSettings:()=>S.settings,
+      setBuffer:value=>updateDoc(doc(db,"settings","main"),{fxBufferPct:value}),
+      documentCost:(id,basis,first)=>runTransaction(db,async tx=>{
+        const ref=productRef(id),snap=await tx.get(ref),p=snap.data();
+        if(!p)throw Error("الصنف غير موجود.");
+        if(first&&p.firstEntry)throw Error("سبق توثيق الإدخال الأول.");
+        const edits={};
+        if(first)edits.firstEntry={...basis,source:"receipt"};
+        if(!first || (!p.purchaseBasis && !(Number(p.costSDG)>0) && !(Number(p.costUSD)>0)))Object.assign(edits,{purchaseBasis:basis,costSDG:basis.costSDG,costUSD:basis.costUSD});
+        tx.update(ref,edits);
+      }),
       policy:()=>S.settings.agentPolicy||{},
       savePolicy:policy=>updateDoc(doc(db,"settings","main"),{agentPolicy:policy}),
       watch:(start,end,receive,error)=>onSnapshot(query(collection(db,"sales"),where("createdAt",">=",new Date(start)),where("createdAt","<",new Date(end))),{includeMetadataChanges:true},receive,error),
@@ -681,8 +744,9 @@ async function viewAgent(){
           if(!conf.enabled || conf.pct!==terms.pct || conf.floor!==terms.floor || Date.now()-Number(settings.data()?.lastAutoOffer||0)<7*86400000)return false;
           tx.update(doc(db,"settings","main"),{lastAutoOffer:Date.now()});
         }
-        const price=offerPrice(basePrice(p),costOf(p),terms.pct,terms.floor);
-        if(!price || price!==candidate.price || !(p.qty>0) || p.cat!=="cos" || (p.expiry&&p.expiry<=terms.until) || terms.until<calendarDate() || liveOffer(p,basePrice(p),costOf(p)))throw Error("تغيّرت شروط الصنف أو يوجد عرض نشط.");
+        const cfg=settings.data(),risk=exposure(p,cfg);
+        const price=offerPrice(baseAt(p,cfg),risk.floor??0,terms.pct,terms.floor);
+        if(!price || price!==candidate.price || !(p.qty>0) || p.cat!=="cos" || (p.expiry&&p.expiry<=terms.until) || terms.until<calendarDate() || activePrice(p,cfg,calendarDate()).offer)throw Error("تغيّرت شروط الصنف أو يوجد عرض نشط.");
         tx.update(ref,{agentOffer:{id:crypto.randomUUID(),price,until:terms.until,floor:terms.floor}});return true;
       }),
       end:(id,offerId)=>runTransaction(db,async tx=>{
@@ -819,7 +883,7 @@ function viewSettings() {
       const b = writeBatch(db);
       l.slice(i, i + 400).forEach(p => {
         const c = catOf(p), cu = Number(p.costUSD) > 0 ? Number(p.costUSD) : costOf(p) / rt;
-        b.update(doc(db, "products", p.id), { cat: c, markup: mk[c], costUSD: p6(cu), priceUSD: p6(cu * (1 + mk[c] / 100)) });
+        b.update(doc(db, "products", p.id), { cat: c, markup: mk[c], priceUSD: p6(cu * (1 + mk[c] / 100)) });
       });
       await b.commit();
     }

@@ -7,7 +7,7 @@ async function digestKey(s) {
   const a = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));
   return Array.from(new Uint8Array(a),n=>n.toString(16).padStart(2,"0")).join("");
 }
-async function telegram(env,chat,text) {
+export async function telegram(env,chat,text) {
   const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/sendMessage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:chat,text})});
   if(!res.ok || !(await res.json()).ok)error(502);
 }
@@ -47,6 +47,14 @@ export async function daily(env,documents,getToken,now=Date.now()){
   if(first)lines.push("الأكثر مبيعاً بالوحدات "+first.name+" ("+num(first.units)+")");
   lines.push(...signals(a,[],1).map(s=>s.text));
   if(a.count)lines.push(a.missingCost?"سؤال للمدير: من يستطيع استكمال تكاليف البنود الناقصة اليوم؟":"سؤال للمدير: هل سُجلت طلبات تعذّر توفيرها في هذا الشفت؟");
+  const brief=await env.DB.prepare("SELECT body,observed FROM agent_fx_briefs WHERE day=?").bind(day).first();
+  if(brief)lines.push("مراجعة إدارية رُصدت خلال الشفت. راجع أحدث صرف في الكاشير قبل تطبيق السعر.",brief.body);
+  else{
+    lines.push("البيع: راجع سعر صرف اليوم وتكلفة البنود قبل الخصم.");
+    const beauty=sales.flatMap(s=>s.items||[]).filter(i=>i.cat==="cos"&&Number(i.qty)>0).sort((a,b)=>b.qty-a.qty)[0];
+    lines.push(beauty?"العروض: هل ندرس عرضاً على "+String(beauty.name||"صنف الكوزمتك").slice(0,90)+"؟ افحص المخزون وحد الحماية في صفحة المدير.":"العروض: راجع أصناف الكوزمتك بطيئة الحركة وحدد صنفاً بتكلفة موثقة.");
+    lines.push("الحملات: طابق سعر المنشور مع سعر العرض الفعلي، ثم راقب ربح الوحدات المبيعة.");
+  }
   const text=lines.join("\n");
   await telegram(env,env.TELEGRAM_CHAT_ID,text);
   await env.DB.prepare("UPDATE agent_digest SET sent=1,summary=? WHERE day=?").bind(text,day).run();

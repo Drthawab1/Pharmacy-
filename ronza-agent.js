@@ -1,3 +1,4 @@
+import {mountRiskPanel} from "./fx-panel.js";
 import {analyze,calendarDate,DAY,departmentActions,liveOffer,offers,shiftDate,shiftStart,signals,top} from "./ronza-metrics.js";
 const fmt=n=>Number(n).toLocaleString("en-US",{maximumFractionDigits:0});
 const sdg=n=>fmt(n)+" ج";
@@ -11,7 +12,7 @@ const notesLabel={manager:"ملاحظة المدير",task:"مهمة",reply:"ر�
 export function mountAgent(root,ctx){
   root.className="agent";
   root.innerHTML=`<section class="card"><h2>وكيل رونزا</h2><div class="agent-period"><label>الفترة<select id="period"><option value="week">آخر ٧ شفتات</option><option value="today">الشفت الحالي</option><option value="month">هذا الشهر</option><option value="custom">فترة أختارها</option></select></label><label>من<input type="date" id="from"></label><label>إلى<input type="date" id="until"></label>${btn("apply","عرض")}</div><small id="fresh" role="status"></small></section>
-  <section class="card"><h3>المبيعات والربح</h3><div class="agent-grid" id="totals"></div><p id="comparison"></p><div id="quality"></div><div id="cats"></div><details><summary>خطة عمل كل قسم</summary><div id="actions"></div></details></section>
+  <section class="card fx-panel" id="fx-panel"></section><section class="card"><h3>المبيعات والربح</h3><div class="agent-grid" id="totals"></div><p id="comparison"></p><div id="quality"></div><div id="cats"></div><details><summary>خطة عمل كل قسم</summary><div id="actions"></div></details></section>
   <section class="card"><h3>هدف الشهر · ٢٥٬٠٠٠ دولار صافي</h3><div id="goal"></div><details><summary>تسجيل مصاريف الشهر وتسوياته</summary><label id="cost-label" for="expenses"></label><input type="number" min="0" step="0.01" id="expenses" placeholder="بالدولار">${btn("save-cost","حفظ المبلغ")}<p class="hint">أدخل المصاريف والمرتجعات والضرائب المستحقة غير المحتسبة في الفواتير مرة واحدة. تكلفة البضاعة محسوبة بالفعل.</p></details></section>
   <section class="card"><h3>أداء الصيادلة</h3><div id="people"></div><label>تفاصيل أصناف الصيدلي<select id="person"></select></label><div id="mix"></div></section>
   <section class="card"><h3>الأصناف</h3><label>رتّب حسب<select id="ranking"><option value="units">الكمية المبيعة</option><option value="invoices">عدد الفواتير التي ظهر فيها الصنف</option><option value="revenue">قيمة المبيعات</option><option value="gross">مجمل الربح المعلوم</option></select></label><div id="items"></div><h3>طلبات لم تكتمل</h3><div id="demand"></div></section>
@@ -20,6 +21,7 @@ export function mountAgent(root,ctx){
   <section class="card"><h3>حملات فيسبوك وواتساب</h3><div id="channels"></div><details><summary>طلبات الربط والصلاحيات</summary><p>للنشر العضوي على فيسبوك يحتاج الوكيل صلاحية النشر على صفحة صيدلية رونزا. لواتساب يحتاج رقم WhatsApp Business Platform وقالب عروض عربي معتمد. تُحفظ مفاتيح الربط في إعدادات الخدمة.</p><p>ليدخل العميل قائمة عروض واتساب يرسل «أوافق على عروض رونزا» إلى رقم الأعمال بعد تفعيل الربط. يمكنه الانسحاب بإرسال «توقف». إدارة الإعلانات المدفوعة تحتاج حساب الإعلانات وميزانية منفصلة.</p></details><div id="campaigns"></div></section>
   <section class="card"><h3>مهام الصيادلة على تلقرام</h3><p class="hint">الصيدلي يربط حسابه من «مبيعاتي». يرسل الوكيل للمدير ملخص آخر شفت مكتمل يومياً.</p><label><input type="checkbox" id="auto"> إرسال مهمة متابعة بعد الشفت للصيادلة المرتبطين الذين سجّلوا مبيعات</label><label>الصيدلي<select id="recipient"></select></label><label>مهمة أو سؤال<textarea id="task" maxlength="1200" rows="2"></textarea></label>${btn("send","إرسال للصيدلي")} ${btn("refresh","تحديث المحادثات")}<div id="notes"></div></section><div id="agent-message" role="status"></div>`;
   const $=id=>root.querySelector("#"+id), alive=()=>root.isConnected&&ctx.active();
+  const risk=mountRiskPanel($("fx-panel"),ctx);
   let current, previous, monthly, filter, unmet=[], cached=true, costs=null, costsLoaded=false, remote={staff:[],notes:[]}, channels=null, generation=0, stop=()=>{};
   const say=t=>ctx.toast(t);
   const err=e=>e.message||"تعذر الاتصال. جرّب مرة أخرى.";
@@ -78,6 +80,10 @@ export function mountAgent(root,ctx){
     const pct=Number($("pct").value),floor=Number($("floor").value),day=calendarDate(), all=products();
     const until=$("expiry").value;
     const proposed=offers(all,current,filter.days,{pct,floor},day).filter(p=>!liveOffer(p,p.base,p.cost,day)).slice(0,10);
+    if(!cached && ctx.fxSettings().rate>0 && pct>0 && pct<=30 && floor>=0 && floor<100){
+      const focus=proposed[0]||all.find(p=>p.qty>0 && (!p.cost || p.base<p.cost || p.agentOffer));
+      if(focus)risk.capture({id:focus.id,pct,margin:floor,cost:focus.cost,base:focus.base});
+    }
     const active=all.filter(p=>liveOffer(p,p.base,p.cost,day));
     const box=$("promos");box.replaceChildren();
     function entry(text,label,callback){
@@ -97,7 +103,7 @@ export function mountAgent(root,ctx){
       copy.onclick=()=>action(copy,async()=>{await navigator.clipboard.writeText("عرض صيدلية رونزا في الخرطوم على "+p.name+" بسعر "+sdg(o.price)+" حتى "+o.until+" أو نفاد الكمية.");say("تم نسخ العرض");});
     }
     for(const p of proposed){
-      entry(p.name+" · المخزون "+fmt(p.qty)+" · بِيع "+fmt(p.units)+" · من "+sdg(p.base)+" إلى "+sdg(p.price)+" · ربح الوحدة "+sdg(p.price-p.cost),"تفعيل العرض",async()=>{
+      entry(p.name+" · المخزون "+fmt(p.qty)+" · بِيع "+fmt(p.units)+" · من "+sdg(p.base)+" إلى "+sdg(p.price)+" · فوق حد الحماية "+sdg(p.price-p.cost),"تفعيل العرض",async()=>{
         if(!until||until<day || until>calendarDate(Date.now()+30*DAY) || p.expiry && until>=p.expiry)throw Error("اختر تاريخاً خلال ٣٠ يوماً وقبل انتهاء الصنف.");
         await ctx.activate(p,{pct,floor,until});say("تم تفعيل العرض في كاشير الويب");
       });
@@ -164,6 +170,7 @@ export function mountAgent(root,ctx){
     if(!current||cached||!question)throw Error("انتظر مزامنة الفواتير واكتب سؤالك.");
     const a=current, summary={from:filter.from,until:filter.to,invoices:a.count,salesSDG:a.revenue,priorSalesSDG:previous.revenue,knownGrossSDG:a.gross,missingCostLines:a.missingCost,excludedInvoices:a.invalid,missingRates:a.missingRate,monthKnownGrossUSD:monthly.grossUSD,monthHasMissingData:!!(monthly.missingCost||monthly.invalid||monthly.missingRate),monthExpensesUSD:costs,
       departments:top(a.departments,"revenue"),topItems:top(a.products).slice(0,6).map(x=>({name:x.name,units:x.units,revenue:x.revenue})),operations:signals(a,products(),filter.days).map(x=>x.text)};
+    summary.selectedProductFX=risk.context();
     summary.unmetDemand=unmet.slice(0,4).map(x=>({item:x.item,qty:x.units,reason:x.reason}));
     const person=$("include-person").checked&&current.staff.get($("person").value);
     if(person)summary.selectedPharmacist={invoices:person.invoices,units:person.units,sales:person.revenue,knownGross:person.gross,missingCosts:person.missing,priorSales:previous.staff.get($("person").value)?.revenue??null,items:top(person.items).slice(0,5).map(x=>({item:x.name.slice(0,60),units:x.units,category:x.cat}))};
@@ -193,5 +200,5 @@ export function mountAgent(root,ctx){
   $("expiry").value=calendarDate(Date.now()+6*DAY);dates();period();
   team().catch(()=>{if(alive())$("notes").textContent="تعذر الاتصال بسجل تلقرام.";});
   getChannels().catch(()=>{if(alive())$("channels").textContent="تعذر التحقق من ربط القنوات.";});
-  return {dispose:()=>{generation++;stop();},refresh:()=>{draw();drawTeam();savedPolicy();}};
+  return {dispose:()=>{generation++;stop();},refresh:()=>{risk.refresh();draw();drawTeam();savedPolicy();}};
 }
