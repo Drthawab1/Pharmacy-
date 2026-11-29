@@ -357,8 +357,11 @@ const waLink = (phone, text) => `https://wa.me/${String(phone || "").replace(/\D
 function recordReceiptAction(sale,status){
   if(!sale?.id || !auth.currentUser)return;
   // Firestore persists pending writes offline and flushes them when connectivity returns.
-  updateDoc(doc(db,"sales",sale.id),{lastPrintEventId:crypto.randomUUID(),lastPrintedBy:auth.currentUser.uid,
-    printStatus:status,printedAt:serverTimestamp()}).catch(()=>toast("تعذر تسجيل تنبيه هذه الفاتورة"));
+  const eventId=crypto.randomUUID(), user=auth.currentUser;
+  updateDoc(doc(db,"sales",sale.id),{lastPrintEventId:eventId,lastPrintedBy:user.uid,
+    printStatus:status,printedAt:serverTimestamp()}).then(()=>{
+    if(auth.currentUser?.uid===user.uid)managerPush.receipt(user,sale.id,eventId).catch(()=>{});
+  }).catch(()=>toast("تعذر تسجيل تنبيه هذه الفاتورة"));
 }
 function showReceipt(sale, autoPrint) {
   const c = receiptCanvas(sale);

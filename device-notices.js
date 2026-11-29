@@ -4,9 +4,9 @@ async function cacheOwner(uid){
   const cache=await caches.open(managerCache);
   if(uid)await cache.put(ownerPath,new Response(uid));else await cache.delete(ownerPath);
 }
-async function server(user,action,token){
-  const r=await fetch("https://us-central1-ronza-pharmacy.cloudfunctions.net/ronzaPushDevice",{
-    method:"POST",credentials:"omit",redirect:"error",headers:{"Content-Type":"application/json",Authorization:"Bearer "+await user.getIdToken()},body:JSON.stringify({data:{action,token}})
+async function server(user,action,token,extra={}){
+  const r=await fetch("https://ronza-notifications.eljawaby.workers.dev/notifications",{
+    method:"POST",credentials:"omit",redirect:"error",headers:{"Content-Type":"application/json",Authorization:"Bearer "+await user.getIdToken()},body:JSON.stringify({data:{action,token,...extra}})
   });
   const info=await r.json().catch(()=>({}));
   const result=info.result ?? info.data;
@@ -43,6 +43,7 @@ export function receiptNotifications(app,auth){
       delete localStorage.ronzaPushToken;delete localStorage.ronzaPushUser;localStorage.notif="0";
       if(token && user)await server(user,"stop",token);
     },
+    receipt:(user,saleId,eventId)=>server(user,"receipt",undefined,{saleId,eventId}),
     test:()=>server(auth.currentUser,"test",localStorage.ronzaPushToken)
   };
 }
