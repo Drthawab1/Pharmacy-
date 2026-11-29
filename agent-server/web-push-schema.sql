@@ -6,3 +6,8 @@ CREATE TRIGGER IF NOT EXISTS ronza_notify_sale AFTER INSERT ON invoice_outbox WH
   SELECT new.id,d.endpoint,d.uid,new.no,json_extract(new.payload,'$.cashier'),json_extract(new.payload,'$.total'),CAST((julianday(new.created)-2440587.5)*86400000 AS INTEGER) FROM ronza_push_device d
   WHERE d.created <= (julianday(new.created)-2440587.5)*86400000;
 END;
+CREATE TABLE IF NOT EXISTS ronza_native_sale(sale TEXT PRIMARY KEY,no TEXT NOT NULL,cashier TEXT,total REAL,created INTEGER NOT NULL,due INTEGER NOT NULL DEFAULT 0);
+CREATE TRIGGER IF NOT EXISTS ronza_native_sale_event AFTER INSERT ON invoice_outbox WHEN new.payload IS NOT NULL BEGIN
+  INSERT OR IGNORE INTO ronza_native_sale(sale,no,cashier,total,created)
+  VALUES(new.id,new.no,json_extract(new.payload,'$.cashier'),json_extract(new.payload,'$.total'),CAST((julianday(new.created)-2440587.5)*86400000 AS INTEGER));
+END;

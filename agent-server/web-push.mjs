@@ -75,3 +75,18 @@ export async function sendPendingWebPush(env){
   }
   await db.prepare("DELETE FROM ronza_push_job WHERE created<?").bind(now-86400000).run();
 }
+
+// Native Android registers its FCM device with the cashier's existing session.
+export async function sendNativeSales(env,sendSale){
+  const now=Date.now(),db=env.DB;
+  await db.prepare("DELETE FROM ronza_native_sale WHERE created<?").bind(now-3600000).run();
+  const ready=await db.prepare("SELECT ready,checked FROM sender_status WHERE id=1").first();
+  if(!ready?.ready||ready.checked<now-1200000)return;
+  const rows=await db.prepare("SELECT * FROM ronza_native_sale WHERE due<=? ORDER BY created LIMIT 3").bind(now).all();
+  for(const row of rows.results){
+    const claim=await db.prepare("UPDATE ronza_native_sale SET due=? WHERE sale=? AND due=?").bind(now+90000,row.sale,row.due).run();
+    if(!claim.meta.changes)continue;
+    await sendSale({printStatus:"sale_committed",no:row.no,cashier:row.cashier,total:row.total},row.sale);
+    await db.prepare("DELETE FROM ronza_native_sale WHERE sale=?").bind(row.sale).run();
+  }
+}
