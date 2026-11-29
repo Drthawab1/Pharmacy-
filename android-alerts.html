@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="./icon-192.png">
+<title>إشعارات أندرويد | كاشير رونزا</title>
+<style>
+*{box-sizing:border-box}body{background:#f1f5f4;color:#1b2b29;font:1rem/1.65 Tahoma,Arial,sans-serif;margin:0}
+main{max-width:30rem;margin:clamp(1rem,6vh,4rem) auto;padding:1rem}img{width:3.25rem;height:3.25rem;border-radius:12px}
+h1{font-size:1.55rem;margin:.6rem 0}h3{font-size:1.1rem;margin:0}p{margin:.5rem 0 1rem}
+form,section{background:white;border:1px solid #d9e2e0;border-radius:12px;padding:1.1rem}
+label{display:block;margin:.55rem 0 .2rem}input,button{font:inherit;border-radius:8px;padding:.65rem}
+input{width:100%;border:1px solid #839b96}button{border:1px solid #0f766e;background:#0f766e;color:white;cursor:pointer;margin:.4rem 0}
+button.sec{background:white;color:#0d5f59}button:disabled{opacity:.55;cursor:wait}.row{display:grid;gap:.2rem}
+[role=status]:empty{display:none}#receipt{color:#145548;font-weight:bold}button:focus-visible,input:focus-visible{outline:3px solid #177ba0;outline-offset:2px}
+</style>
+</head>
+<body><main>
+<img src="./logo-mark.png" alt="كاشير رونزا"><h1>إشعارات المبيعات على أندرويد</h1>
+<p>فعّلها على هاتفك الشخصي لتظهر عبر المتصفح بعد خروجك من الكاشير. إذا انقطع النت، تُحفظ إشعارات الفواتير إلى أن يعود الاتصال.</p>
+<form id="login"><p>سجّل الدخول بحساب المدير لإعداد هذا الهاتف.</p>
+<label for="username">اسم المستخدم</label><input id="username" autocomplete="username" autocapitalize="none" required>
+<label for="password">كلمة المرور</label><input id="password" type="password" autocomplete="current-password" required>
+<button id="go" type="submit" disabled>دخول</button><p id="status" role="status">جارٍ تحميل إعداد الإشعارات…</p></form>
+<section id="panel" hidden></section><p id="receipt" role="status"></p>
+</main><script type="module">
+import("./android-alerts.js").catch(()=>{document.getElementById("status").textContent="تعذّر تحميل صفحة الإعداد. تحقق من الإنترنت وأعد تحميل الصفحة.";});
+</script></body></html>

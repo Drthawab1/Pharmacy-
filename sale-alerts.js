@@ -21,25 +21,44 @@ export function resumeSalesAlerts() {
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync();});
   sync();
 }
-export function salesAlerts(modal,api,uid){
-  const m=modal('<h3>إشعارات مبيعات الصيادلة</h3><p role="status"></p><div class="row"><button class="btn" data-personal>تفعيل دائم على جهازي الشخصي</button><button class="btn sec" data-enable>تفعيل حتى تسجيل الخروج</button><button class="btn sec" data-test>إرسال إشعار تجريبي</button></div><button class="btn sec sm" data-off>إيقاف الجهاز</button> <button class="btn sec sm" data-close>إغلاق</button>');
+export async function salesPushAPI(auth,action,data={}){
+  const owner=auth.currentUser;
+  if(!owner)throw Error("سجّل الدخول مرة أخرى.");
+  const response=await fetch("https://ronza-notifications.eljawaby.workers.dev/notifications",{
+    method:"POST",headers:{Authorization:"Bearer "+await owner.getIdToken(),"Content-Type":"application/json"},
+    body:JSON.stringify({data:{...data,action}})
+  });
+  if(!response.ok){
+    const messages={400:"تعذّر تسجيل بيانات الإشعارات على هذا الجهاز.",401:"انتهت جلسة الكاشير. سجّل الدخول مرة أخرى.",403:"إشعارات المبيعات متاحة لحساب المدير.",409:"يلزم تفعيل إشعارات المبيعات على هذا الجهاز أولاً.",410:"انتهى اشتراك الجهاز. اضغط تفعيل لتجديده.",502:"تعذّر إتمام الطلب لدى خدمة الإشعارات. أعد المحاولة.",503:"خدمة إشعارات المبيعات غير متاحة مؤقتاً."};
+    throw Object.assign(Error(messages[response.status]||"تعذّر تنفيذ طلب إشعارات المبيعات ("+response.status+")."),{status:response.status});
+  }
+  if(auth.currentUser?.uid!==owner.uid)throw Error("تغيّر الحساب.");
+  return (await response.json()).result;
+}
+export function salesAlerts(modal,api,uid,{personalOnly=false,onTestStart=()=>{},onTestEnd=()=>{}}={}){
+  const temporary=personalOnly?"":'<button class="btn sec" data-enable>تفعيل حتى تسجيل الخروج</button>';
+  const enableText=personalOnly?"تفعيل وإرسال إشعار تجريبي":"تفعيل دائم على جهازي الشخصي";
+  const closeText=personalOnly?"إنهاء جلسة الإعداد":"إغلاق";
+  const m=modal(`<h3>إشعارات مبيعات الصيادلة</h3><p role="status"></p><div class="row"><button class="btn" data-personal>${enableText}</button>${temporary}<button class="btn sec" data-test>إرسال إشعار تجريبي</button></div><button class="btn sec sm" data-off>إيقاف الجهاز</button> <button class="btn sec sm" data-close>${closeText}</button>`);
   const el=s=>m.querySelector(s),msg=s=>el("[role=status]").textContent=s;
   el("[data-close]").onclick=m.close;
   const issue=supported();
-  const controls=[el("[data-enable]"),el("[data-test]"),el("[data-off]"),el("[data-personal]")];
+  const controls=[...m.querySelectorAll("button")];
   const lock=b=>controls.forEach(e=>e.disabled=b);
-  if(issue){msg(issue);lock(true);return;}
+  if(issue){msg(issue);lock(true);el("[data-close]").disabled=false;return;}
   const reg=navigator.serviceWorker.ready;
+  let interacted=false;
   const refresh=async()=>{const sub=await (await reg).pushManager.getSubscription();
     const known=sub&&(await api("agentPushStatus",{endpoint:sub.endpoint})).registered;
     const personal=known && await keepAlertsOnLogout(uid);
+    if(interacted)return;
     msg(personal?"إشعارات هذا الجهاز مستمرة بعد الخروج. تُستدرك الفواتير عند عودة الإنترنت.":known?"هذا الجهاز مسجّل حتى تسجيل الخروج.":Notification.permission==="denied"?"الإشعارات محظورة. فعّل السماح من إعدادات إشعارات الجهاز ثم اضغط تفعيل.":"يلزم تفعيل إشعارات المبيعات على هذا الجهاز.");};
   let key;
   const getKey=()=>key ||= api("agentPushKey").catch(e=>{key=null;throw e;});
   getKey().catch(()=>{});
-  refresh().catch(()=>msg("تعذّر التحقق من تسجيل الجهاز. تحقق من الاتصال."));
+  refresh().catch(()=>{if(!interacted)msg("تعذّر التحقق من تسجيل الجهاز. تحقق من الاتصال.");});
   const enable=async personal=>{
-    lock(true);
+    interacted=true;lock(true);
     try{
       const permission=Notification.permission==="granted"?"granted":await Notification.requestPermission();
       if(permission!=="granted")throw Error("لم يُمنح إذن الإشعارات لهذا التطبيق.");
@@ -59,16 +78,31 @@ export function salesAlerts(modal,api,uid){
         await self.RonzaInbox.setDevice({uid,key,endpoint:sub.endpoint});
       }else await self.RonzaInbox.clear();
       await markPushOwner(uid);localStorage.setItem("ronza-push-uid",uid);localStorage.notif="1";
+      if(personalOnly){
+        msg("تم تفعيل الجهاز. جارٍ إرسال الإشعار التجريبي…");
+        try {await sendTest(sub);} catch(e){msg("تم التفعيل. "+e.message);}
+        return;
+      }
       msg(personal?"تم التفعيل الدائم. تصلك فواتير المبيعات على هذا الجهاز حتى بعد الخروج.":"تم تسجيل الجهاز. اضغط إرسال إشعار تجريبي للتأكد من ظهوره على الشاشة.");
     }catch(e){msg(e.message);}finally{lock(false);}
   };
-  controls[0].onclick=()=>enable(false);
-  controls[3].onclick=()=>enable(true);
-  controls[1].onclick=async()=>{
-    lock(true);let sub;try{sub=await (await reg).pushManager.getSubscription();if(!sub)throw Error("فعّل إشعارات الجهاز أولاً.");
-      await api("agentPushTest",{endpoint:sub.endpoint});msg("قبلت خدمة الإشعارات الرسالة التجريبية. افحص مركز الإشعارات.");}catch(e){if(e.status===410&&sub)await sub.unsubscribe().catch(()=>{});msg(e.message);}finally{lock(false);}
+  async function sendTest(sub){
+    onTestStart();
+    try{await api("agentPushTest",{endpoint:sub.endpoint});}
+    catch(e){onTestEnd();if(e.status===410)await sub.unsubscribe().catch(()=>{});throw e;}
+    msg("قبلت خدمة الإشعارات الرسالة التجريبية. افحص مركز الإشعارات.");
+  }
+  const enableTemporary=el("[data-enable]");
+  if(enableTemporary)enableTemporary.onclick=()=>enable(false);
+  el("[data-personal]").onclick=()=>enable(true);
+  el("[data-test]").onclick=async()=>{
+    interacted=true;lock(true);
+    try{const sub=await (await reg).pushManager.getSubscription();
+      if(!sub)throw Error("فعّل إشعارات الجهاز أولاً.");
+      await sendTest(sub);
+    }catch(e){msg(e.message);}finally{lock(false);}
   };
-  controls[2].onclick=async()=>{lock(true);try{await stopSalesAlerts(api);msg("أوقفت إشعارات المبيعات على هذا الجهاز.");}catch(e){msg(e.message);}finally{lock(false);}};
+  el("[data-off]").onclick=async()=>{onTestEnd();interacted=true;lock(true);try{await stopSalesAlerts(api);msg("أوقفت إشعارات المبيعات على هذا الجهاز.");}catch(e){msg(e.message);}finally{lock(false);}};
 }
 export async function stopSalesAlerts(api){
   await self.RonzaInbox.clear();

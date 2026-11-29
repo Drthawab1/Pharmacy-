@@ -1,5 +1,5 @@
 import {reverseSale} from "./invoice-return.js";
-import {salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts} from "./sale-alerts.js";
+import {salesPushAPI,salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts} from "./sale-alerts.js";
 import {packSize, stockAfter, stockLabel, scopedCategory, accountTill, saleTill, deliveryShare} from "./till-units.js";
 import {activePrice, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
@@ -825,14 +825,11 @@ function invRow(s) {
   return `<div data-id="${s.id}"><span>${esc(s.no)} <small>${fmtTime(toDate(s.createdAt))} • ${s.items.length} صنف${s.pay === "credit" ? " • آجل" : s.pay === "transfer" ? " • تحويل" : ""}</small><small style="color:var(--tx);white-space:normal">${s.items.map(i => `${esc(i.name)} ×${i.qty}`).join(" ، ")}</small></span><b>${nf(s.total)} ج</b></div>`;
 }
 async function agentAPI(action, data={}) {
+  if(action.startsWith("agentPush"))return salesPushAPI(auth,action,data);
   const owner=auth.currentUser;
   if(!owner)throw Error("سجّل الدخول مرة أخرى");
   const r=await fetch("https://ronza-notifications.eljawaby.workers.dev/notifications",{method:"POST",headers:{Authorization:"Bearer "+await owner.getIdToken(),"Content-Type":"application/json"},body:JSON.stringify({data:{...data,action}})});
 
-  if(!r.ok&&action.startsWith("agentPush")){
-    const messages={400:"تعذّر تسجيل بيانات الإشعارات على هذا الجهاز.",401:"انتهت جلسة الكاشير. سجّل الدخول مرة أخرى.",403:"إشعارات المبيعات متاحة لحساب المدير.",409:"يلزم تفعيل إشعارات المبيعات على هذا الجهاز أولاً.",410:"انتهى اشتراك الجهاز. اضغط تفعيل لتجديده.",502:"تعذّر إتمام الطلب لدى خدمة الإشعارات. أعد المحاولة.",503:"خدمة إشعارات المبيعات غير متاحة مؤقتاً."};
-    throw Object.assign(Error(messages[r.status]||"تعذّر تنفيذ طلب إشعارات المبيعات ("+r.status+")."),{status:r.status});
-  }
   if(!r.ok)throw Error(({403:"الصلاحية غير متاحة لهذا الحساب",409:"تغيّرت حالة الربط أو العرض. حدّث الصفحة.",429:"اكتملت حصة أسئلة اليوم. تقارير الأرقام ما زالت متاحة."})[r.status]||"تعذر الاتصال بخدمة الوكيل");
   if(auth.currentUser?.uid!==owner.uid)throw Error("تغيّر الحساب");
   return (await r.json()).result;
