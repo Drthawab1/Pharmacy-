@@ -1,6 +1,95 @@
 --- a/assets/www/app.js
 +++ b/assets/www/app.js
-@@ -430,7 +430,13 @@
+@@ -69,15 +69,19 @@
+   native?.session(isAdmin() ? u.uid : "", isAdmin() && localStorage.notif === "1");
+   startListeners(); showApp(); flushPrintEvents();
+   if (native && isAdmin()) {
++    nativePushState = "جارٍ التحقق من تسجيل هذا الجهاز…";
+     let lastToken = "";
+     const register = async () => {
+       if (auth.currentUser?.uid !== u.uid) return;
+       const device = JSON.parse(native.device());
+-      if (!device.token || lastToken === device.token + localStorage.notif) return;
++      if (!device.token) return;
++      const registration = device.token + localStorage.notif;
++      if (lastToken === registration) return;
+       try {
+         await setDoc(doc(db, "users", u.uid, "devices", device.id), {token: device.token, platform: "android", enabled: localStorage.notif === "1", updatedAt: serverTimestamp()});
+-        lastToken = device.token + localStorage.notif;
+-        nativePushState = device.allowed ? "الجهاز مسجل — الإرسال يحتاج خدمة Firebase" : "اسمح بالإشعارات من إعدادات أندرويد";
++        if (auth.currentUser?.uid !== u.uid) return;
++        lastToken = registration;
++        nativePushState = "الجهاز مسجّل لاستقبال إشعارات الفواتير.";
+       } catch { nativePushState = "تعذر تسجيل الجهاز — راجع قواعد Firebase"; }
+     };
+     register(); const timer = setInterval(register, 15000); S.unsubs.push(() => clearInterval(timer));
+@@ -204,17 +208,29 @@
+       await updateDoc(doc(db, "sales", event.saleId), {lastPrintEventId: event.id, printedAt: serverTimestamp(), lastPrintedBy: event.uid, printStatus: event.status});
+       localStorage.ronzaPrintQueue = JSON.stringify(printQueue().filter(e => e.id !== event.id));
+     }
+-  } catch { toast("تمت الطباعة؛ تنبيه المدير قيد إعادة المحاولة عند توفر الاتصال والصلاحيات"); }
++  } catch { toast("حُفظ إجراء الفاتورة على الجهاز. سيعيد الكاشير إرسال التنبيه عند توفر الاتصال والصلاحية."); }
+   finally { printQueueBusy = false; }
+ }
+ window.addEventListener("online", flushPrintEvents);
+ setInterval(flushPrintEvents, 30000);
+ 
+-function notifySale(s) {
++async function notifySale(s) {
+   if (localStorage.notif !== "1") return;
++  const owner = auth.currentUser?.uid;
++  if (!owner || !isAdmin()) return;
+   const txt = `${s.cashier}: ${nf(s.total)} ج • ${s.items.length} صنف${s.pay === "credit" ? " (آجل)" : s.pay === "transfer" ? " (تحويل)" : ""}`;
+-  const heading = s.printStatus === "system_completed" ? "اكتملت مهمة طباعة فاتورة" : "أُرسلت فاتورة للطابعة";
+-  native?.notify(s.lastPrintEventId, heading, `فاتورة ${s.no} • ${txt}`);
++  const heading = ({
++    whatsapp_opened: "فُتحت فاتورة للمشاركة عبر واتساب",
++    system_dialog_opened: "طُلبت طباعة فاتورة",
++    system_completed: "اكتملت مهمة طباعة فاتورة"
++  })[s.printStatus] || "أُرسلت فاتورة للطابعة";
++  if (native) {
++    // Match the server identifier so the Android receiver displays each action once.
++    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s.id + "|" + s.lastPrintEventId));
++    if (auth.currentUser?.uid !== owner || localStorage.notif !== "1") return;
++    const eventId = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
++    native.notify(eventId, heading, `فاتورة ${s.no} • ${txt}`);
++  }
+   toast("🔔 " + heading + " — " + txt); beep(); try { navigator.vibrate?.(200); } catch { }
+   if (!native && "Notification" in window && Notification.permission === "granted") {
+     const opt = { body: `فاتورة ${s.no}\n${txt}`, icon: "icon-192.png", tag: s.lastPrintEventId, dir: "rtl", lang: "ar" };
+@@ -289,17 +305,28 @@
+     paint();
+     if (native) {
+       const setup = document.createElement("button"); setup.className = "btn sec sm"; setup.textContent = "إعداد الإشعارات";
+-      setup.onclick = () => { toast(nativePushState); native.configurePush(); }; bl.after(setup);
++      setup.onclick = () => {
++        const device = JSON.parse(native.device());
++        const status = localStorage.notif !== "1" ? "الإشعارات متوقفة على هذا الجهاز. اضغط زر الجرس لتفعيلها."
++          : !device.allowed ? "اسمح بإشعارات كاشير رونزا من إعدادات أندرويد."
++          : !device.configured ? "اختر ملف إعداد Firebase الخاص بكاشير رونزا لربط الجهاز."
++          : !device.token ? "بانتظار تسجيل الجهاز في Firebase. تحقق من الاتصال بالإنترنت."
++          : nativePushState;
++        const m = modal('<h3>إشعارات الفواتير</h3><p role="status"></p><div class="row"><button class="btn" id="pushConfig">اختيار ملف الإعداد</button><button class="btn sec" id="pushClose">إغلاق</button></div>');
++        $('[role="status"]', m).textContent = status;
++        $("#pushConfig", m).onclick = () => { m.close(); native.configurePush(); };
++        $("#pushClose", m).onclick = m.close;
++      }; bl.after(setup);
+     }
+     bl.onclick = async () => {
+       if (localStorage.notif === "1") { localStorage.notif = "0"; toast("تم إيقاف إشعارات المبيعات"); }
+       else {
+         localStorage.notif = "1"; beep();
+         if (!native && "Notification" in window && Notification.permission === "default") { try { await Notification.requestPermission(); } catch { } }
+-        toast("Notification" in window && Notification.permission === "granted" ? "تم تفعيل إشعارات المبيعات" : "تم التفعيل داخل التطبيق فقط (إشعارات الجهاز غير مسموحة)");
++        if (!native) toast("Notification" in window && Notification.permission === "granted" ? "تم تفعيل إشعارات المبيعات" : "تم التفعيل داخل التطبيق فقط (إشعارات الجهاز غير مسموحة)");
+       }
+       native?.session(S.user.uid, localStorage.notif === "1");
+-      if (native && localStorage.notif === "1") toast("تنبيهات الجهاز أثناء فتح التطبيق مفعلة؛ الخلفية تحتاج إعداد Firebase");
++      if (native && localStorage.notif === "1") toast("تم تفعيل تنبيهات الفواتير. راجع «إعداد الإشعارات» لمعرفة حالة الجهاز.");
+       paint();
+     };
+   }
+@@ -430,7 +457,13 @@
      } catch (e) { toast("تعذر الحذف: " + e.message); }
    });
    $("#rp", m).onclick = () => printReceipt(sale);
