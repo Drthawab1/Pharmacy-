@@ -42,7 +42,11 @@ async function send(token,device,data){
 }
 async function handle(request,env){
   const url=new URL(request.url);
-  if(request.method==="GET" && url.pathname==="/health")return {service:"ronza-notifications",senderConfigured:!!env.FCM_SERVICE_ACCOUNT};
+  if(request.method==="GET" && url.pathname==="/health"){
+    const status=await env.DB.prepare("SELECT ready,checked FROM sender_status WHERE id=1").first();
+    return {service:"ronza-notifications",senderConfigured:!!env.FCM_SERVICE_ACCOUNT,
+      senderAuthorized:!!status?.ready && Date.now()-status.checked<1200000};
+  }
   if(request.method!=="POST" || url.pathname!=="/notifications")fail(404);
   const bearer=request.headers.get("Authorization")||"";
   if(!bearer.startsWith("Bearer "))fail(401);
@@ -115,7 +119,24 @@ async function poll(env){
     await env.DB.prepare("INSERT OR REPLACE INTO deliveries(id,until) VALUES(?,?)").bind(done,Date.now()+7200000).run();
   }
 }
-export default {async scheduled(_event,env,ctx){ctx.waitUntil(poll(env));},async fetch(req,env){
+async function tick(env){
+  if(!env.FCM_SERVICE_ACCOUNT)return;
+  const last=await env.DB.prepare("SELECT ready,checked FROM sender_status WHERE id=1").first();
+  if(!last || Date.now()-last.checked>(last.ready?600000:120000)){
+    let ready=false;
+    try{
+      const token=await access(env);
+      await json(documents+":runQuery",{method:"POST",headers:headers(token),body:JSON.stringify({structuredQuery:{from:[{collectionId:"users"}],select:{fields:[{fieldPath:"__name__"}]},limit:1}})});
+      await json("https://fcm.googleapis.com/v1/projects/"+project+"/messages:send",{method:"POST",headers:headers(token),body:JSON.stringify({validate_only:true,message:{topic:"ronza-service-probe",data:{test:"validation"}}})});
+      ready=true;
+    }catch{ready=false;}finally{
+      await env.DB.prepare("INSERT OR REPLACE INTO sender_status(id,ready,checked) VALUES(1,?,?)").bind(ready?1:0,Date.now()).run();
+    }
+    if(!ready)return;
+  }else if(!last.ready)return;
+  await poll(env);
+}
+export default {async scheduled(_event,env,ctx){ctx.waitUntil(tick(env));},async fetch(req,env){
  const cors={"Access-Control-Allow-Origin":webOrigin,"Access-Control-Allow-Headers":"Authorization, Content-Type","Access-Control-Allow-Methods":"GET, POST, OPTIONS","Cache-Control":"no-store"};
  if(req.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
  try{return Response.json({result:await handle(req,env)},{headers:cors});}
