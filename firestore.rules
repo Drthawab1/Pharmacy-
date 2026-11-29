@@ -1,0 +1,66 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && me().get('disabled', false) == false; }
+    function isAdmin() { return active() && me().role == 'admin'; }
+    function noSetupYet() { return !exists(/databases/$(database)/documents/settings/main); }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isAdmin() || (request.auth.uid == uid && request.resource.data.role == 'admin' && noSetupYet());
+      allow update, delete: if isAdmin();
+
+      // The native app writes its Android device UUID on sign-in and opt-in changes.
+      match /devices/{device} {
+        allow create, update: if isAdmin() && request.auth.uid == uid
+          && device.matches('^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
+          && request.resource.data.keys().hasOnly(['token', 'platform', 'enabled', 'updatedAt'])
+          && request.resource.data.platform == 'android'
+          && request.resource.data.enabled is bool
+          && request.resource.data.token is string
+          && request.resource.data.token.size() >= 40
+          && request.resource.data.token.size() <= 4096
+          && request.resource.data.updatedAt == request.time;
+      }
+    }
+    match /settings/{id} {
+      allow read: if active();
+      allow create: if (signedIn() && noSetupYet() && exists(/databases/$(database)/documents/users/$(request.auth.uid))) || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+    match /products/{id} {
+      allow read, create: if active();
+      allow update: if isAdmin() || (active() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['qty']));
+      allow delete: if isAdmin();
+    }
+    match /sales/{id} {
+      allow read: if isAdmin();
+      allow create: if active();
+      allow update, delete: if isAdmin();
+      // Cashiers can report an action on their own saved invoice.
+      allow update: if active() && me().role == 'cashier'
+        && resource.data.cashierUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastPrintEventId', 'lastPrintedBy', 'printedAt', 'printStatus'])
+        && request.resource.data.lastPrintedBy == request.auth.uid
+        && request.resource.data.printedAt == request.time
+        && request.resource.data.lastPrintEventId is string
+        && request.resource.data.lastPrintEventId.matches('^[a-zA-Z0-9_-]{1,128}$')
+        && request.resource.data.lastPrintEventId != resource.data.get('lastPrintEventId', '')
+        && request.resource.data.printStatus in ['bluetooth_sent', 'system_completed', 'system_dialog_opened', 'whatsapp_opened'];
+    }
+    match /debts/{id} {
+      allow create: if active();
+      allow read, update, delete: if isAdmin();
+    }
+    match /closings/{id} {
+      allow read: if isAdmin() || (active() && resource.data.uid == request.auth.uid);
+      allow create: if active() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+    match /cheques/{id} { allow read, write: if isAdmin(); }
+    match /rateHistory/{id} { allow read, write: if isAdmin(); }
+  }
+}

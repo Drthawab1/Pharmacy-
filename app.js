@@ -1,3 +1,4 @@
+import {receiptNotifications} from "./device-notices.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, serverTimestamp, increment, writeBatch, limit } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
@@ -6,6 +7,7 @@ import { firebaseConfig } from "./firebase-config.js";
 /* ============ تهيئة ============ */
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
+const managerPush=receiptNotifications(app,auth);
 const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -65,6 +67,7 @@ async function enter(u) {
   if (!ps || !ps.exists() || ps.data().disabled) { toast("الحساب غير مفعّل أو غير موجود"); await signOut(auth); return; }
   S.user = u; S.profile = { ...ps.data(), uid: u.uid };
   startListeners(); showApp();
+  managerPush.resume(u,isAdmin()).catch(()=>{});
 }
 
 function showLogin() {
@@ -160,7 +163,7 @@ function notifySale(s) {
   if (localStorage.notif !== "1") return;
   const txt = `${s.cashier}: ${nf(s.total)} ج • ${s.items.length} صنف${s.pay === "credit" ? " (آجل)" : s.pay === "transfer" ? " (تحويل)" : ""}`;
   toast("🔔 فاتورة جديدة — " + txt); beep(); try { navigator.vibrate?.(200); } catch { }
-  if ("Notification" in window && Notification.permission === "granted") {
+  if (!managerPush.active() && "Notification" in window && Notification.permission === "granted") {
     const opt = { body: `فاتورة ${s.no}\n${txt}`, icon: "icon-192.png", tag: s.no, dir: "rtl", lang: "ar" };
     navigator.serviceWorker?.getRegistration().then(r => r ? r.showNotification("🧾 " + S.settings.pharmacy, opt) : new Notification("🧾 " + S.settings.pharmacy, opt)).catch(() => { });
   }
@@ -225,19 +228,26 @@ function showApp() {
   ${isAdmin() ? `<button class="btn sec sm" id="bell"></button>` : ""}<button class="btn sec sm" id="prBtn">🖨 ${esc(localStorage.printerName || "طابعة")}</button>
   <span class="badge">${esc(S.profile.name)}</span><span class="badge hide" id="net" style="background:#c62828">🔴 بدون إنترنت — الفواتير تُحفظ وتُرسل لاحقاً</span><button class="btn sec sm" id="out">خروج</button></header>
   <nav>${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === S.tab ? "on" : ""}">${l}${k === "alerts" ? `<span id="albadge" style="background:#c62828;color:#fff;border-radius:10px;padding:0 6px;font-size:11px;margin-right:4px;display:none"></span>` : ""}</button>`).join("")}</nav><main id="main"></main>`;
-  $("#out").onclick = () => { S.cart = []; try { localStorage.cart = "[]"; } catch { } signOut(auth); };
+  $("#out").onclick = async () => { if(managerPush.active())await managerPush.stop(auth.currentUser).catch(()=>{}); S.cart = []; try { localStorage.cart = "[]"; } catch { } signOut(auth); };
   const net = () => $("#net")?.classList.toggle("hide", navigator.onLine); window.ononline = net; window.onoffline = net; net();
   if (isAdmin()) {
-    const bl = $("#bell"), paint = () => bl.textContent = localStorage.notif === "1" ? "🔔" : "🔕";
-    paint();
-    bl.onclick = async () => {
-      if (localStorage.notif === "1") { localStorage.notif = "0"; toast("تم إيقاف إشعارات المبيعات"); }
-      else {
-        localStorage.notif = "1"; beep();
-        if ("Notification" in window && Notification.permission === "default") { try { await Notification.requestPermission(); } catch { } }
-        toast("Notification" in window && Notification.permission === "granted" ? "تم تفعيل إشعارات المبيعات" : "تم التفعيل داخل التطبيق فقط (إشعارات الجهاز غير مسموحة)");
-      }
+    const bl=$("#bell");
+    bl.textContent="🔔 إشعارات الفواتير";
+    bl.onclick=()=>{
+      const m=modal('<h3>إشعارات فواتير رونزا</h3><button class="btn" id="pushSwitch"></button> <button class="btn sec" id="testNotice">إشعار تجريبي</button><p role="status" id="pushState"></p><button class="btn sec" id="closeNotice">إغلاق</button>');
+      const toggle=$("#pushSwitch",m), test=$("#testNotice",m), status=$("#pushState",m);
+      const paint=()=>{toggle.textContent=managerPush.active()?"إيقاف إشعارات هذا الجهاز":"تفعيل إشعارات الخلفية";test.disabled=!managerPush.active();};
       paint();
+      toggle.onclick=async()=>{
+        toggle.disabled=true;
+        try{
+          if(managerPush.active()){await managerPush.stop(auth.currentUser);status.textContent="أُوقفت إشعارات الجهاز";}
+          else{await managerPush.enable();status.textContent="سُجّل هذا الجهاز لاستقبال إشعارات الفواتير";}
+        }catch(e){status.textContent=e.message;}
+        finally{toggle.disabled=false;paint();}
+      };
+      test.onclick=async()=>{test.disabled=true;try{await managerPush.test();status.textContent="أُرسل إشعار التجربة لهذا الجهاز."; }catch(e){status.textContent=e.message;}finally{paint();}};
+      $("#closeNotice",m).onclick=m.close;
     };
   }
   $("#prBtn").onclick = async () => { try { await connectPrinter(); toast("تم الاتصال بالطابعة"); } catch (e) { toast(e.message || "فشل الاتصال"); } };
@@ -331,23 +341,44 @@ function checkout() {
   b.set(ref, { ...sale, createdAt: serverTimestamp() });
   items.forEach(i => b.update(doc(db, "products", i.id), { qty: increment(-i.qty) }));
   if (pay === "credit") b.set(doc(collection(db, "debts")), { name: sale.customer, phone: sale.phone, amount: total, dueDate: $("#cd").value || "", paid: false, saleNo: no, createdAt: serverTimestamp() });
-  b.commit().catch(e => toast("تعذر الحفظ: " + e.message));
+  const saved=b.commit();
+  saved.catch(e => toast("تعذر الحفظ: " + e.message));
   S.cart = [];
-  showReceipt({ ...sale, at: now }, true); viewPOS();
+  showReceipt({ ...sale, id: ref.id, at: now, saved }, true); viewPOS();
 }
 
 /* ============ الفاتورة / واتساب / طباعة ============ */
-function waText(s) {
-  const d = toDate(s.at || s.createdAt);
-  return `🧾 *فاتورة ${s.no}* — ${S.settings.pharmacy}\n📅 ${fmtTime(d)}\n👤 الصيدلي: ${s.cashier}\n────────────\n` +
-    s.items.map(i => `• ${i.name} × ${i.qty} = ${nf(i.price * i.qty)}`).join("\n") +
-    `\n────────────\n${s.discount ? `خصم: ${nf(s.discount)} ج\n` : ""}💰 *الإجمالي: ${nf(s.total)} ج* (${(s.total / s.rate).toFixed(2)}$)\nسعر الدولار: ${nf(s.rate)}\nالدفع: ${payTxt(s)}${isAdmin() ? `\n📈 الربح: ${nf(s.profit)} ج` : ""}`;
+async function sendTelegramReceipt(sale) {
+  try {
+    if(sale.saved) await sale.saved;
+    const user=auth.currentUser;
+    if(!user || !sale.id) throw Error("احفظ الفاتورة وسجّل الدخول أولاً");
+    const image=await new Promise(resolve=>receiptCanvas(sale).toBlob(resolve,"image/jpeg",0.9));
+    if(!image) throw Error("تعذر تجهيز صورة الفاتورة");
+    const token=await user.getIdToken();
+    if(auth.currentUser?.uid!==user.uid) throw Error("تغيّر حساب الكاشير");
+    const response=await fetch("https://ronza-notifications.eljawaby.workers.dev/telegram?sale="+encodeURIComponent(sale.id),{
+      method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"image/jpeg"},body:image
+    });
+    if(!response.ok) throw Error(response.status===503?"إعداد خدمة تلقرام غير مكتمل":"تعذر إرسال الفاتورة. أعد المحاولة من زر تلقرام");
+    const {result}=await response.json();
+    toast(result.sent?"الفاتورة وصلت لمحادثة المدير في تلقرام":"إرسال الفاتورة جارٍ");
+  } catch(e){toast(e.message || "تعذر إرسال الفاتورة إلى تلقرام");}
 }
 const waLink = (phone, text) => `https://wa.me/${String(phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(text)}`;
+function recordReceiptAction(sale,status){
+  if(!sale?.id || !auth.currentUser)return;
+  // Firestore persists pending writes offline and flushes them when connectivity returns.
+  const eventId=crypto.randomUUID(), user=auth.currentUser;
+  updateDoc(doc(db,"sales",sale.id),{lastPrintEventId:eventId,lastPrintedBy:user.uid,
+    printStatus:status,printedAt:serverTimestamp()}).then(()=>{
+    if(auth.currentUser?.uid===user.uid)managerPush.receipt(user,sale.id,eventId).catch(()=>{});
+  }).catch(()=>toast("تعذر تسجيل تنبيه هذه الفاتورة"));
+}
 function showReceipt(sale, autoPrint) {
   const c = receiptCanvas(sale);
   const m = modal(`<h3>🧾 فاتورة ${esc(sale.no)}</h3><img class="rcpt" src="${c.toDataURL()}" style="width:260px">
-  <div class="row" style="flex-wrap:wrap"><button class="btn" id="rp">🖨 طباعة بلوتوث</button><button class="btn wa" id="rw">واتساب للمدير</button><button class="btn sec" id="rn">طباعة عادية</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
+  <div class="row" style="flex-wrap:wrap"><button class="btn" id="rp">🖨 طباعة بلوتوث</button><button class="btn wa" id="rw">إرسال للمدير عبر تلقرام</button><button class="btn sec" id="rn">طباعة عادية</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
   $("#rx", m).onclick = m.close;
   $("#rd", m) && ($("#rd", m).onclick = async () => {
     if (!confirm("حذف الفاتورة نهائياً وإرجاع كمياتها للمخزون؟")) return;
@@ -360,19 +391,20 @@ function showReceipt(sale, autoPrint) {
     } catch (e) { toast("تعذر الحذف: " + e.message); }
   });
   $("#rp", m).onclick = () => printReceipt(sale);
-  $("#rw", m).onclick = () => window.open(waLink(S.settings.adminPhone, waText(sale)), "_blank");
+  $("#rw", m).onclick = () => sendTelegramReceipt(sale);
   $("#rn", m).onclick = () => printNormal(c, sale);
   if (autoPrint && PR.ch) printReceipt(sale);
 }
 
-/* ---- طباعة عادية ثم فتح واتساب المدير تلقائياً بنص الفاتورة ---- */
+/* ---- طباعة الفاتورة وإرسال نسخة إلى المدير ---- */
 function printNormal(c, sale) {
   const w = window.open(""); if (!w) return toast("المتصفح منع نافذة الطباعة — اسمح بالنوافذ المنبثقة");
-  const wa = S.settings.adminPhone ? waLink(S.settings.adminPhone, waText(sale)) : "";
-  w.document.write(`<body style="margin:0;text-align:center;font-family:Tahoma,Arial"><style>@media print{.noprint{display:none}}</style><img src="${c.toDataURL()}" style="width:300px" onload="print()">${wa ? `<p class="noprint"><a href="${wa}" style="display:inline-block;background:#25D366;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-size:16px">📲 إرسال الفاتورة للمدير (واتساب)</a></p>` : ""}</body>`);
+  w.addEventListener("beforeprint",()=>{
+    void sendTelegramReceipt(sale);
+    recordReceiptAction(sale,"system_dialog_opened");
+  },{once:true});
+  w.document.write(`<body style="margin:0;text-align:center"><img src="${c.toDataURL()}" style="width:300px" onload="print()"></body>`);
   w.document.close();
-  if (wa) w.addEventListener("afterprint", () => { w.location.href = wa; }); // بعد الطباعة تُفتح رسالة واتساب جاهزة للمدير
-  else toast("أدخل رقم واتساب المدير في الإعدادات ليُرسل بعد الطباعة");
 }
 
 /* ---- طباعة بلوتوث (ESC/POS صورة، تدعم العربية) ---- */
@@ -410,7 +442,8 @@ async function printReceipt(sale) {
       c.properties.writeWithoutResponse ? await c.writeValueWithoutResponse(chunk) : await c.writeValue(chunk);
       await sleep(25);
     }
-    toast("تمت الطباعة");
+    void sendTelegramReceipt(sale);
+    recordReceiptAction(sale,"bluetooth_sent");toast("تمت الطباعة");
   } catch (e) { console.error(e); toast("فشلت الطباعة: " + (e.message || e)); }
 }
 function receiptCanvas(sale) {
