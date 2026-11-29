@@ -3,7 +3,30 @@ import assert from "node:assert/strict";
 import {webcrypto,hkdfSync,createDecipheriv} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
-import {encryptedPush} from "../agent-server/web-push.mjs";
+import {encryptedPush,sendWebPush} from "../agent-server/web-push.mjs";
+
+test("the Worker posts a signed message to the subscribed origin and leaves redirects unfollowed",async t=>{
+  const signing=await webcrypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+  const receiver=await webcrypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);
+  const env={RONZA_WEB_PUSH_JWK:JSON.stringify(await webcrypto.subtle.exportKey("jwk",signing.privateKey))};
+  const sub={endpoint:"https://web.push.apple.com/example",p256dh:Buffer.from(await webcrypto.subtle.exportKey("raw",receiver.publicKey)).toString("base64url"),auth:Buffer.from(webcrypto.getRandomValues(new Uint8Array(16))).toString("base64url")};
+  let status=201;
+  const post=t.mock.method(globalThis,"fetch",async(endpoint,options)=>{
+    assert.equal(endpoint,sub.endpoint);
+    assert.equal(options.redirect,"manual");
+    const request=new Request(endpoint,options);
+    assert.equal(request.method,"POST");
+    const [,jwt]=/^vapid t=([^,]+), k=/.exec(request.headers.get("authorization"));
+    const [header,claims,signature]=jwt.split(".");
+    assert.equal(JSON.parse(Buffer.from(claims,"base64url")).aud,new URL(endpoint).origin);
+    assert.ok(await webcrypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},signing.publicKey,Buffer.from(signature,"base64url"),Buffer.from(header+"."+claims)));
+    return new Response(null,{status});
+  });
+  assert.equal(await sendWebPush(env,sub,{title:"اختبار"}),201);
+  status=302;
+  assert.equal(await sendWebPush(env,sub,{title:"اختبار"}),302);
+  assert.equal(post.mock.callCount(),2);
+});
 
 test("receiver independently decrypts an RFC 8291 invoice notification",async()=>{
   const pair=await webcrypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);

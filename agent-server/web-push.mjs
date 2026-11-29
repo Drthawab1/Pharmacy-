@@ -35,7 +35,8 @@ export async function sendWebPush(env,sub,payload){
   const signing=await crypto.subtle.importKey("jwk",jwk,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
   const jwt=b64json({typ:"JWT",alg:"ES256"})+"."+b64json({aud:new URL(sub.endpoint).origin,exp:epoch()+3600,sub:"https://drthawab1.github.io/Pharmacy-/"});
   const sig=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signing,utf.encode(jwt));
-  const res=await fetch(sub.endpoint,{method:"POST",redirect:"error",headers:{Authorization:"vapid t="+jwt+"."+base(sig)+", k="+publicVapid(jwk),"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream",TTL:"86400",Urgency:"high"},body:await encryptedPush(sub,payload)});
+  // Workers supports manual redirect handling. Never forward a signed push to another origin.
+  const res=await fetch(sub.endpoint,{method:"POST",redirect:"manual",headers:{Authorization:"vapid t="+jwt+"."+base(sig)+", k="+publicVapid(jwk),"Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream",TTL:"86400",Urgency:"high"},body:await encryptedPush(sub,payload)});
   return res.status;
 }
 export async function pushAction(env,input,uid){
@@ -58,7 +59,10 @@ export async function pushAction(env,input,uid){
   }
   if(input.action!=="agentPushTest"||!row)fail(409);
   const status=await sendWebPush(env,row,{uid,title:"إشعار تجريبي من صيدلية رونزا",body:"هذا الجهاز يستقبل إشعارات فواتير الصيادلة.",tag:"ronza-push-test"});
-  if(status===410||status===404)await db.prepare("DELETE FROM ronza_push_device WHERE endpoint=? AND uid=?").bind(row.endpoint,uid).run();
+  if(status===410||status===404){
+    await db.prepare("DELETE FROM ronza_push_device WHERE endpoint=? AND uid=?").bind(row.endpoint,uid).run();
+    fail(410);
+  }
   if(status<200||status>=300)fail(502);return {accepted:true};
 }
 export async function sendPendingWebPush(env){
