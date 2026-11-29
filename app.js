@@ -40,7 +40,14 @@ const S = {
   products: [], cart: [], till:null, debts: [], cheques: [], users: [], todaySales: [], monthSales: [], mineToday: [], mineMonth: [], myClosings: [], closings: [], selPh: null, month: ym(new Date()), askedRate: false
 };
 const delivery = () => S.till==="delivery";
-const cartStorage = () => "ronza:cart:"+S.user.uid+":"+S.till;
+const cartStorage = (till=S.till) => "ronza:cart:"+S.user.uid+":"+till;
+let managerDelivery = {products: [], cart: [], error: ""};
+function readCart(till) {
+  try {
+    const lines = JSON.parse(localStorage.getItem(cartStorage(till)) || "[]");
+    return Array.isArray(lines) ? lines : [];
+  } catch { return []; }
+}
 let inventoryStop=null,scopeEpoch=0;
 function changeTill(settings) {
   const uid=S.user.uid;
@@ -48,7 +55,7 @@ function changeTill(settings) {
   if(S.till===next)return;
   inventoryStop?.(); const epoch=++scopeEpoch;
   S.till=next;S.products=[];S.cart=[];S.tab="pos";
-  try{S.cart=JSON.parse(localStorage.getItem(cartStorage())||"[]");if(!Array.isArray(S.cart))S.cart=[];}catch{}
+  S.cart=readCart(next);
   document.querySelectorAll(".modalbg").forEach(m=>m.remove());
   showApp();
   if(next==="pending")return;
@@ -99,7 +106,7 @@ onAuthStateChanged(auth, async u => {
   if (!u) {void markPushOwner("").catch(()=>{});return showLogin();}
   await enter(u);
 });
-function cleanup() { agentView?.dispose(); agentView = null; S.unsubs.forEach(f => f()); S.unsubs = []; inventoryStop?.(); inventoryStop=null; scopeEpoch++; S.till=null; S.products=[]; S.cart=[]; S.users=[]; S.debts=[]; S.cheques=[]; S.closings=[]; S.myClosings=[]; S.todaySales=[]; S.monthSales=[]; S.mineToday=[]; S.mineMonth=[]; S.settings.deliveryUid=null; S.user=null; S.profile=null; S.askedRate = false; S.tab = "pos"; S.refresh = null;
+function cleanup() { managerDelivery = {products: [], cart: [], error: ""}; agentView?.dispose(); agentView = null; S.unsubs.forEach(f => f()); S.unsubs = []; inventoryStop?.(); inventoryStop=null; scopeEpoch++; S.till=null; S.products=[]; S.cart=[]; S.users=[]; S.debts=[]; S.cheques=[]; S.closings=[]; S.myClosings=[]; S.todaySales=[]; S.monthSales=[]; S.mineToday=[]; S.mineMonth=[]; S.settings.deliveryUid=null; S.user=null; S.profile=null; S.askedRate = false; S.tab = "pos"; S.refresh = null;
   document.querySelectorAll(".modalbg").forEach(m=>m.remove()); }
 async function enter(u) {
   const ps = await getDoc(doc(db, "users", u.uid)).catch(() => null);
@@ -168,6 +175,21 @@ function startListeners() {
     on(query(collection(db, "closings"), where("uid", "==", uid), where("day", "==", ymd(now))), s => { S.myClosings = pick(s); ping(); });
   }
   if (isAdmin()) {
+    const desk = managerDelivery;
+    desk.cart = readCart("delivery");
+    const catalog = query(collection(db, "products"), where("cat", "==", "del"));
+    S.unsubs.push(onSnapshot(catalog, snap => {
+      if (desk !== managerDelivery) return;
+      desk.products = snap.docs.map(d => ({...d.data(), id:d.id})).sort((a,b) => String(a.name).localeCompare(String(b.name), "ar"));
+      desk.error = "";
+      if (!snap.metadata.fromCache) desk.cart = desk.cart.filter(line => desk.products.some(p => p.id === line.id));
+      ping();
+    }, () => {
+      if (desk !== managerDelivery) return;
+      desk.products = [];
+      desk.error = "تعذّر تحميل مخزون الدليفري. تحقّق من الاتصال وصلاحية المدير.";
+      ping();
+    }));
     on(collection(db, "debts"), s => { S.debts = s.docs.map(d => ({ id: d.id, ...d.data() })); ping(); });
     on(collection(db, "cheques"), s => { S.cheques = s.docs.map(d => ({ id: d.id, ...d.data() })); ping(); });
     on(collection(db, "users"), s => { S.users = s.docs.map(d => ({ ...d.data(), id:d.id })); if(!s.metadata.fromCache)bindGedo(S.users).catch(()=>{}); ping(); });
@@ -265,6 +287,7 @@ function showApp() {
     $("#root").innerHTML='<main class="card"><h2>كاشير رونزا</h2><p>'+(S.till==="pending"?"بانتظار ربط حساب Gedo delivery من إعدادات المدير.":"جارٍ تحميل صلاحيات الحساب…")+'</p><button id="out" class="btn sec">خروج</button></main>';$("#out").onclick=()=>signOut(auth);return;
   }
   const tabs=delivery()?[["pos","🛵 كاشير الدليفري"],["del","مخزون الدليفري"]]:[["pos","🛒 الكاشير"],["med","💊 أدوية"],["cos","💄 كوزمتك"]];
+  if (isAdmin() && !delivery()) tabs.splice(1, 0, ["dispatch", "🛵 كاشير الدليفري"], ["dispatchReview", "مراجعة الدليفري"]);
   if (isAdmin()) tabs.push(["agent", "وكيل رونزا"], ["dash", "📊 اللوحة"], ["ph", "👥 الصيادلة"], ["debts", "💳 ديون وشيكات"], ["alerts", "🔔 تنبيهات"], ["settings", "⚙ الإعدادات"]); else tabs.push(["mine", "💼 مبيعاتي"], ["alerts", "🔔 تنبيهات"]);
   if (!tabs.some(t => t[0] === S.tab)) S.tab = "pos"; // الصيدلي لا يرى تبويب لا يملكه
   $("#root").innerHTML = `<header class="${delivery()?"delivery-header":""}"><img src="logo-mark.png" alt="" style="height:32px;width:32px;border-radius:8px;object-fit:contain"><h1 id="phName">${delivery()?"Gedo Delivery":esc(S.settings.pharmacy)}</h1>
@@ -272,7 +295,7 @@ function showApp() {
   ${isAdmin() ? `<button class="btn sec sm" id="bell"></button>` : ""}<button class="btn sec sm" id="prBtn">🖨 ${esc(localStorage.printMode==="network"?"طابعة الشبكة":localStorage.printerName || "طابعة")}</button>
   <span class="badge">${esc(S.profile.name)}</span><span class="badge hide" id="net" style="background:#c62828">🔴 بدون إنترنت — السلة محفوظة حتى التحقق من سعر البيع</span><button class="btn sec sm" id="out">خروج</button></header>
   <nav>${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === S.tab ? "on" : ""}">${l}${k === "alerts" ? `<span id="albadge" style="background:#c62828;color:#fff;border-radius:10px;padding:0 6px;font-size:11px;margin-right:4px;display:none"></span>` : ""}</button>`).join("")}</nav><main id="main"></main>`;
-  $("#out").onclick = async () => { if(isAdmin()&&localStorage.getItem("ronza-push-uid")===S.user.uid&&!await keepAlertsOnLogout(S.user.uid))await stopSalesAlerts(agentAPI).catch(()=>{}); S.cart = []; try { localStorage.removeItem(cartStorage()); } catch { } signOut(auth); };
+  $("#out").onclick = async () => { if(isAdmin()&&localStorage.getItem("ronza-push-uid")===S.user.uid&&!await keepAlertsOnLogout(S.user.uid))await stopSalesAlerts(agentAPI).catch(()=>{}); S.cart = []; try { localStorage.removeItem(cartStorage()); localStorage.removeItem(cartStorage("delivery")); } catch { } signOut(auth); };
   const net = () => $("#net")?.classList.toggle("hide", navigator.onLine); window.ononline = net; window.onoffline = net; net();
   if (isAdmin()) {
     const bl=$("#bell");bl.textContent="🔔 إشعارات المبيعات";bl.onclick=()=>salesAlerts(modal,agentAPI,S.user.uid);
@@ -292,7 +315,7 @@ function showApp() {
   if (isAdmin()) $("#rateBadge").onclick = () => rateModal(false);
   document.querySelectorAll("nav button").forEach(b => b.onclick = () => { S.tab = b.dataset.t; showApp(); });
   updBadge();
-  (({ agent: viewAgent, pos: viewPOS, med: () => viewProducts("med"), cos: () => viewProducts("cos"), del: () => viewProducts("del"), dash: viewDash, ph: viewPharm, mine: viewMine, debts: viewDebts, alerts: viewAlerts, settings: viewSettings })[S.tab] || viewPOS)();
+  (({ agent: viewAgent, pos: viewPOS, dispatch: () => viewPOS(managerDelivery, "delivery"), dispatchReview: viewDeliveryReview, med: () => viewProducts("med"), cos: () => viewProducts("cos"), del: () => viewProducts("del"), dash: viewDash, ph: viewPharm, mine: viewMine, debts: viewDebts, alerts: viewAlerts, settings: viewSettings })[S.tab] || viewPOS)();
 }
 
 /* ============ سعر الدولار ============ */
@@ -310,9 +333,9 @@ function rateModal(auto) {
 }
 
 /* ============ الكاشير ============ */
-function viewPOS() {
+function viewPOS(desk=S, till=S.till) {
   $("#main").inert=checkingOut;
-  $("#main").innerHTML = `${delivery()?'<section class="dispatch-title"><b>مكتب الدليفري</b><span>تجهيز طلب جديد</span></section>':""}<div class="pos"><section class="card"><div class="row"><input id="q" placeholder="${delivery()?"ابحث في مخزون الدليفري أو امسح الباركود":"ابحث في الأدوية والكوزمتك أو امسح الباركود"}" autocomplete="off"><button class="btn" id="cam">📷</button></div><button class="btn sec sm" id="lost-sale" style="margin-top:6px">تسجيل طلب لم يكتمل</button><div id="res" class="list" style="margin-top:6px"></div></section>
+  $("#main").innerHTML = `${till==="delivery"?'<section class="dispatch-title"><b>مكتب الدليفري</b><span>تجهيز طلب جديد</span></section>':""}<div class="pos"><section class="card"><div class="row"><input id="q" placeholder="${till==="delivery"?"ابحث في مخزون الدليفري أو امسح الباركود":"ابحث في الأدوية والكوزمتك أو امسح الباركود"}" autocomplete="off"><button class="btn" id="cam">📷</button></div><button class="btn sec sm" id="lost-sale" style="margin-top:6px">تسجيل طلب لم يكتمل</button><div id="res" class="list" style="margin-top:6px"></div></section>
   <section class="card"><h3>الفاتورة</h3><div id="cart"></div>
   <div class="row"><div><label>خصم (ج)</label><input id="disc" type="number" min="0" step="0.01" inputmode="decimal" value="0"></div>
   <div><label>الدفع</label><select id="pay"><option value="transfer">تحويل</option><option value="cash">نقدي</option><option value="credit">آجل (دين)</option></select></div></div>
@@ -322,7 +345,8 @@ function viewPOS() {
   const q = $("#q");
   const results = () => {
     const t = q.value.trim().toLowerCase();
-    const list = S.products.filter(p => !t || (p.name || "").toLowerCase().includes(t) || (p.barcode || "").includes(t)).slice(0, 40);
+    if (desk.error) { $("#res").textContent = desk.error; return; }
+    const list = desk.products.filter(p => !t || (p.name || "").toLowerCase().includes(t) || (p.barcode || "").includes(t)).slice(0, 40);
     $("#res").innerHTML = list.map(p => {
       const dl = p.expiry ? daysLeft(p.expiry) : 999;
       const paused=p.agentOffer?.until>=calendarDate()&&!activePrice(p,S.settings,calendarDate()).offer;
@@ -331,31 +355,31 @@ function viewPOS() {
     $("#res").querySelectorAll("[data-id]").forEach(d => d.onclick = () => { addToCart(d.dataset.id); });
   };
   const addToCart = id => {
-    const p = S.products.find(x => x.id === id); if (!p) return;
+    const p = desk.products.find(x => x.id === id); if (!p) return;
     if (p.expiry && daysLeft(p.expiry) < 0 && !confirm("هذا الصنف منتهي الصلاحية! متابعة؟")) return;
-    const c = S.cart.find(x => x.id === id && (x.unit||"box")==="box"); c ? c.qty++ : S.cart.push({ id, qty: 1,unit:"box" });
+    const c = desk.cart.find(x => x.id === id && (x.unit||"box")==="box"); c ? c.qty++ : desk.cart.push({ id, qty: 1,unit:"box" });
     beep(); cart();
   };
   const cartTotals = () => {
     const disc=$("#disc");
-    return quoteCart(S.cart,id=>S.products.find(p=>p.id===id),S.settings,(disc.validity.badInput||disc.validity.stepMismatch)?NaN:Number(disc.value),calendarDate());
+    return quoteCart(desk.cart,id=>desk.products.find(p=>p.id===id),S.settings,(disc.validity.badInput||disc.validity.stepMismatch)?NaN:Number(disc.value),calendarDate());
   };
   const cart = () => {
     const box=$("#cart");
-    box.innerHTML=S.cart.map((c,index)=>{
-      const p=S.products.find(x=>x.id===c.id);if(!p)return "";
+    box.innerHTML=desk.cart.map((c,index)=>{
+      const p=desk.products.find(x=>x.id===c.id);if(!p)return "";
       const price=quoteCart([{...c,qty:1}],()=>p,S.settings,0,calendarDate()).lines[0]?.price;
       return `<div class="cartline unit-line"><strong>${esc(p.name)}</strong><select aria-label="وحدة البيع" data-unit="${index}"><option value="box">علبة</option>${packSize(p)>1?'<option value="strip" '+(c.unit==="strip"?"selected":"")+'>شريط</option>':""}</select><input aria-label="الكمية" type="number" min="1" step="1" inputmode="numeric" data-qty="${index}" value="${c.qty}"><b>${formatFX(price*c.qty)} ج</b><button data-remove="${index}" aria-label="إزالة">×</button></div>`;
     }).join("") || '<p style="text-align:center">السلة فارغة</p>';
-    box.querySelectorAll("[data-remove]").forEach(b=>b.onclick=()=>{S.cart.splice(+b.dataset.remove,1);cart();});
-    box.querySelectorAll("[data-unit]").forEach(el=>el.onchange=()=>{const line=S.cart[+el.dataset.unit];line.unit=el.value;const other=S.cart.find(c=>c!==line && c.id===line.id && (c.unit||"box")===line.unit);if(other){other.qty+=line.qty;S.cart.splice(S.cart.indexOf(line),1);}cart();});
-    box.querySelectorAll("[data-qty]").forEach(el=>el.onchange=()=>{if(!el.validity.valid || !Number.isSafeInteger(+el.value)||+el.value<1)toast("اكتب كمية صحيحة أكبر من صفر");else S.cart[+el.dataset.qty].qty=+el.value;cart();});
+    box.querySelectorAll("[data-remove]").forEach(b=>b.onclick=()=>{desk.cart.splice(+b.dataset.remove,1);cart();});
+    box.querySelectorAll("[data-unit]").forEach(el=>el.onchange=()=>{const line=desk.cart[+el.dataset.unit];line.unit=el.value;const other=desk.cart.find(c=>c!==line && c.id===line.id && (c.unit||"box")===line.unit);if(other){other.qty+=line.qty;desk.cart.splice(desk.cart.indexOf(line),1);}cart();});
+    box.querySelectorAll("[data-qty]").forEach(el=>el.onchange=()=>{if(!el.validity.valid || !Number.isSafeInteger(+el.value)||+el.value<1)toast("اكتب كمية صحيحة أكبر من صفر");else desk.cart[+el.dataset.qty].qty=+el.value;cart();});
     const quote=cartTotals();
-    if(!quote.reason)try{stockAfter(S.cart,id=>S.products.find(p=>p.id===id));}catch(e){quote.reason=e.message;}
+    if(!quote.reason)try{stockAfter(desk.cart,id=>desk.products.find(p=>p.id===id));}catch(e){quote.reason=e.message;}
     $("#tot").textContent = quote.reason ? "راجع الفاتورة" : formatFX(quote.total)+" ج";
-    $("#fx-check").textContent = S.cart.length ? quote.reason || "أقصى خصم إضافي آمن لهذه الفاتورة "+formatFX(quote.maxDiscount)+" ج" : "";
-    $("#co").disabled = checkingOut || !!quote.reason || !S.cart.length;
-    try { localStorage.setItem(cartStorage(),JSON.stringify(S.cart)); } catch { }
+    $("#fx-check").textContent = desk.cart.length ? quote.reason || "أقصى خصم إضافي آمن لهذه الفاتورة "+formatFX(quote.maxDiscount)+" ج" : "";
+    $("#co").disabled = checkingOut || !!quote.reason || !desk.cart.length;
+    try { localStorage.setItem(cartStorage(till),JSON.stringify(desk.cart)); } catch { }
   };
   $("#lost-sale").onclick=()=>{
     const m=modal('<h3>طلب لم يكتمل</h3><label>اسم الصنف<input id="lost-name" maxlength="90"></label><label>الكمية المطلوبة<input id="lost-qty" type="number" min="1" value="1"></label><label>السبب<select id="lost-why"><option value="stock">نفاد المخزون</option><option value="catalog">الصنف غير موجود في الدليل</option><option value="price">السعر</option></select></label><button class="btn" id="lost-save">تسجيل الطلب</button> <button class="btn sec" id="lost-cancel">إلغاء</button>');
@@ -371,24 +395,26 @@ function viewPOS() {
   q.oninput = results;
   q.onkeydown = e => {
     if (e.key !== "Enter") return; const v = q.value.trim(); if (!v) return;
-    const exact = S.products.find(p => p.barcode === v);
-    const hit = exact || (S.products.filter(p => p.name.toLowerCase().includes(v.toLowerCase())).length === 1 ? S.products.find(p => p.name.toLowerCase().includes(v.toLowerCase())) : null);
+    const exact = desk.products.find(p => p.barcode === v);
+    const hit = exact || (desk.products.filter(p => p.name.toLowerCase().includes(v.toLowerCase())).length === 1 ? desk.products.find(p => p.name.toLowerCase().includes(v.toLowerCase())) : null);
     if (hit) { addToCart(hit.id); q.value = ""; results(); } else toast("الصنف غير موجود");
   };
-  $("#cam").onclick = () => scan(code => { const p = S.products.find(x => x.barcode === code); p ? addToCart(p.id) : toast("باركود غير مسجل: " + code); });
+  $("#cam").onclick = () => scan(code => { const p = desk.products.find(x => x.barcode === code); p ? addToCart(p.id) : toast("باركود غير مسجل: " + code); });
   $("#disc").oninput = cart;
   $("#pay").onchange = e => { $("#creditBox").classList.toggle("hide", e.target.value !== "credit"); $("#refBox").classList.toggle("hide", e.target.value !== "transfer"); };
-  $("#co").onclick = checkout;
+  $("#co").onclick = () => checkout(desk, till);
   S.refresh = () => { results(); cart(); };
   S.refresh(); q.focus();
 }
 
-async function checkout() {
-  if(checkingOut || !S.cart.length)return;
+async function checkout(desk, till) {
+  const managerSale = desk === managerDelivery && isAdmin();
+  const selectedTab = S.tab;
+  if(checkingOut || !desk.cart.length)return;
   const uid=auth.currentUser?.uid,host=$("#main"),day=calendarDate(),discount=Number($("#disc").value);
   if(!uid || !$("#disc").validity.valid)return toast("أدخل خصماً موجباً أو صفراً، حتى منزلتين عشريتين.");
-  const order=S.cart.map(({id,qty,unit="box"})=>({id,qty,unit}));
-  const shown=quoteCart(order,id=>S.products.find(p=>p.id===id),S.settings,discount,day);
+  const order=desk.cart.map(({id,qty,unit="box"})=>({id,qty,unit}));
+  const shown=quoteCart(order,id=>desk.products.find(p=>p.id===id),S.settings,discount,day);
   if(shown.reason)return toast(shown.reason);
   const pay=$("#pay").value, customer=pay==="credit"?$("#cn").value.trim():"", phone=pay==="credit"?$("#cph").value.replace(/\D/g,""):"";
   const transfer=pay==="transfer"?$("#rf").value.trim():"",due=pay==="credit"?$("#cd").value:"";
@@ -404,7 +430,8 @@ async function checkout() {
       const [cfg,...docs]=await Promise.all([tx.get(doc(db,"settings","main")),...products.map(p=>tx.get(p))]);
       if(auth.currentUser?.uid!==uid)throw Error("تغير حساب المستخدم.");
       const settings=cfg.data()||{}, inventory=new Map(docs.map(d=>[d.id,d.data()]));
-      if([...inventory.values()].some(p=>!p || !scopedCategory(p.cat,settings.deliveryUid===uid)))throw Error("هذا الصنف خارج كاشير الحساب.");
+      if ((!managerSale && (settings.deliveryUid===uid) !== (till==="delivery")) ||
+          [...inventory.values()].some(p=>!p || !scopedCategory(p.cat,till==="delivery")))throw Error("هذا الصنف خارج كاشير الحساب.");
       const remaining=stockAfter(order,id=>inventory.get(id));
       const checked=quoteCart(order,id=>inventory.get(id),settings,discount,calendarDate());
       if(checked.reason)throw Error(checked.reason);
@@ -417,20 +444,22 @@ async function checkout() {
           protectedCost:l.fx.floor,minimumNet:l.minimum,...(l.offer?{offerId:l.offer.id,basePrice:l.base}:{})};
       });
       const cost=items.reduce((n,i)=>n+i.cost*i.qty,0);
-      const sale={no:number,rate:Number(settings.rate),fxBufferPct:Number(settings.fxBufferPct||0),items,subtotal:checked.subtotal,discount,total:checked.total,cost,profit:checked.total-cost,pay,customer,phone,ref:transfer,cashier:ownerName,cashierUid:uid,day:ymd(now),month:ym(now)};
+      const sale={no:number,till,rate:Number(settings.rate),fxBufferPct:Number(settings.fxBufferPct||0),items,subtotal:checked.subtotal,discount,total:checked.total,cost,profit:checked.total-cost,pay,customer,phone,ref:transfer,cashier:ownerName,cashierUid:uid,day:ymd(now),month:ym(now)};
       tx.set(ref,{...sale,createdAt:serverTimestamp()});
-      for(const [id,qty] of remaining)tx.update(doc(db,"products",id),{qty});
+      for (const [id, qty] of remaining) {
+        tx.update(doc(db,"products",id), managerSale ? {qty, lastManagerDeliverySale:ref.id} : {qty});
+      }
       if(debt)tx.set(debt,{name:customer,phone,amount:sale.total,dueDate:due,paid:false,saleNo:number,createdAt:serverTimestamp()});
       return sale;
     });
   }catch(e){
     if(auth.currentUser?.uid===uid)toast(e.code?"تعذر اعتماد البيع من الخادم. السلة محفوظة؛ تحقق من الاتصال وأعد المحاولة.":e.message);
-  }finally{checkingOut=false;host.inert=false;if(S.tab==="pos" && $("#main") && auth.currentUser?.uid===uid){$("#main").inert=false;S.refresh?.();}}
+  }finally{checkingOut=false;host.inert=false;if($("#main") && auth.currentUser?.uid===uid){$("#main").inert=false;S.refresh?.();}}
   if(!committed || auth.currentUser?.uid!==uid)return;
-  if(JSON.stringify(S.cart.map(({id,qty,unit="box"})=>({id,qty,unit})))===cartKey){S.cart=[];try{localStorage.removeItem(cartStorage());}catch{}}
+  if(JSON.stringify(desk.cart.map(({id,qty,unit="box"})=>({id,qty,unit})))===cartKey){desk.cart=[];try{localStorage.removeItem(cartStorage(till));}catch{}}
   try{localStorage.setItem(pendingTelegram+uid+":"+ref.id,"1");}catch{}
   flushTelegramReceipts();
-  if(host.isConnected && S.tab==="pos"){viewPOS();showReceipt({...committed,id:ref.id,at:now},true);}
+  if(host.isConnected && S.tab===selectedTab){viewPOS(desk, till);showReceipt({...committed,id:ref.id,at:now},true);}
 }
 
 /* ============ الفاتورة / واتساب / طباعة ============ */
@@ -890,6 +919,25 @@ function viewMine() {
   };
   S.refresh();
 }
+function viewDeliveryReview() {
+  $("#main").innerHTML = `<section class="card"><h3>مخزون الدليفري</h3><input id="dispatch-search" aria-label="بحث في مخزون الدليفري" placeholder="اسم الصنف أو الباركود"><div class="list" id="dispatch-stock"></div></section>
+  <section class="card"><h3>فواتير الدليفري</h3><input type="month" aria-label="شهر الفواتير" id="dispatch-month" value="${S.month}"><p id="dispatch-totals"></p><div class="list" id="dispatch-sales"></div></section>`;
+  $("#dispatch-month").onchange = e => { S.month = e.target.value || ym(new Date()); listenMonth(); };
+  const draw = () => {
+    const term = $("#dispatch-search").value.trim().toLowerCase();
+    const stock = managerDelivery.products.filter(p => String(p.name).toLowerCase().includes(term) || String(p.barcode || "").includes(term));
+    $("#dispatch-stock").innerHTML = stock.map(p => `<div><span>${esc(p.name)}<small>${stockLabel(p)}</small></span><b>${nf(priceSDG(p))} ج</b></div>`).join("") || esc(managerDelivery.error || "لا توجد أصناف مطابقة");
+    const list = S.monthSales.filter(s => s.till === "delivery" || (!s.till && s.items?.length && s.items.every(i => i.cat === "del")));
+    const sums = sumSales(list);
+    $("#dispatch-totals").textContent = `عدد الفواتير ${sums.n} • المبيعات ${nf(sums.total)} ج • الربح ${nf(sums.profit)} ج`;
+    $("#dispatch-sales").innerHTML = list.map(s => `<div data-id="${esc(s.id)}"><span>فاتورة ${esc(s.no)}<small>${esc(s.cashier)} • ${fmtTime(toDate(s.createdAt))}</small></span><b>${nf(s.total)} ج</b></div>`).join("") || "لا توجد فواتير دليفري لهذا الشهر";
+    $("#dispatch-sales").querySelectorAll("[data-id]").forEach(el => el.onclick = () => showReceipt(list.find(s => s.id === el.dataset.id)));
+  };
+  $("#dispatch-search").oninput = draw;
+  S.refresh = draw;
+  draw();
+}
+
 function viewPharm() {
   $("#main").innerHTML = `<div class="row" style="margin-bottom:8px"><h3 style="flex:1;margin:0">👥 مبيعات الصيادلة</h3><input type="month" id="pm" value="${S.month}" style="max-width:170px"></div><div id="pc"></div>
   <div class="card"><h3>🔒 آخر الإقفالات</h3><div id="pcl" class="list"></div></div>
