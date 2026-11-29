@@ -1,6 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, serverTimestamp, increment, writeBatch, limit } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, serverTimestamp, increment, writeBatch, limit, runTransaction } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import {calendarDate, liveOffer, offerPrice} from "./ronza-metrics.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 /* ============ تهيئة ============ */
@@ -44,8 +45,10 @@ const catMarkup = c => { const v = S.settings[CATS[c].key]; return v === undefin
 const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
 /* الإدخال بالجنيه ويُحفظ مقابله بالدولار بسعر يوم الإدخال؛ سعر البيع = الدولار × سعر اليوم فيتحرك مع تغيّر الدولار */
 const p6 = v => Math.round((Number(v) || 0) * 1e6) / 1e6;
-const priceSDG = p => (Number(p.priceUSD) > 0 && Number(S.settings.rate) > 0) ? roundTo(Number(p.priceUSD) * Number(S.settings.rate)) : (Number(p.priceSDG) || 0);
+const basePrice = p => (Number(p.priceUSD) > 0 && Number(S.settings.rate) > 0) ? roundTo(Number(p.priceUSD) * Number(S.settings.rate)) : (Number(p.priceSDG) || 0);
 const costOf = p => (Number(p.costUSD) > 0 && Number(S.settings.rate) > 0) ? Number(p.costUSD) * Number(S.settings.rate) : (Number(p.costSDG) || 0);
+const priceSDG = p => liveOffer(p,basePrice(p),costOf(p))?.price ?? basePrice(p);
+let agentView = null;
 const toUSD = v => (Number(S.settings.rate) > 0 ? (Number(v) || 0) / Number(S.settings.rate) : 0);
 const payTxt = s => s.pay === "credit" ? "آجل — " + (s.customer || "") : s.pay === "transfer" ? "تحويل" + (s.ref ? " (" + s.ref + ")" : "") : "نقدي";
 const dueTxt = x => x < 0 ? "متأخر " + -x + " يوم" : x === 0 ? "اليوم" : "بعد " + x + " يوم";
@@ -59,7 +62,7 @@ onAuthStateChanged(auth, async u => {
   if (!u) return showLogin();
   await enter(u);
 });
-function cleanup() { S.unsubs.forEach(f => f()); S.unsubs = []; S.askedRate = false; S.tab = "pos"; S.refresh = null; }
+function cleanup() { agentView?.dispose(); agentView = null; S.unsubs.forEach(f => f()); S.unsubs = []; S.askedRate = false; S.tab = "pos"; S.refresh = null; }
 async function enter(u) {
   const ps = await getDoc(doc(db, "users", u.uid)).catch(() => null);
   if (!ps || !ps.exists() || ps.data().disabled) { toast("الحساب غير مفعّل أو غير موجود"); await signOut(auth); return; }
@@ -217,8 +220,9 @@ async function autoBackup(force) {
 
 /* ============ الهيكل ============ */
 function showApp() {
+  agentView?.dispose(); agentView = null; S.refresh = null;
   const tabs = [["pos", "🛒 الكاشير"], ["med", "💊 أدوية"], ["cos", "💄 كوزمتك"], ["del", "🛵 دليفري"]];
-  if (isAdmin()) tabs.push(["dash", "📊 اللوحة"], ["ph", "👥 الصيادلة"], ["debts", "💳 ديون وشيكات"], ["alerts", "🔔 تنبيهات"], ["settings", "⚙ الإعدادات"]); else tabs.push(["mine", "💼 مبيعاتي"], ["alerts", "🔔 تنبيهات"]);
+  if (isAdmin()) tabs.push(["agent", "وكيل رونزا"], ["dash", "📊 اللوحة"], ["ph", "👥 الصيادلة"], ["debts", "💳 ديون وشيكات"], ["alerts", "🔔 تنبيهات"], ["settings", "⚙ الإعدادات"]); else tabs.push(["mine", "💼 مبيعاتي"], ["alerts", "🔔 تنبيهات"]);
   if (!tabs.some(t => t[0] === S.tab)) S.tab = "pos"; // الصيدلي لا يرى تبويب لا يملكه
   $("#root").innerHTML = `<header><img src="logo-mark.png" alt="" style="height:30px;width:30px;background:#fff;border-radius:8px;padding:2px;object-fit:contain"><h1 id="phName">${esc(S.settings.pharmacy)}</h1>
   <span class="badge" id="rateBadge">${S.settings.rate ? `1$ = ${nf(S.settings.rate)} ج` : "⚠ أدخل سعر الدولار"}</span>
@@ -244,7 +248,7 @@ function showApp() {
   if (isAdmin()) $("#rateBadge").onclick = () => rateModal(false);
   document.querySelectorAll("nav button").forEach(b => b.onclick = () => { S.tab = b.dataset.t; showApp(); });
   updBadge();
-  (({ pos: viewPOS, med: () => viewProducts("med"), cos: () => viewProducts("cos"), del: () => viewProducts("del"), dash: viewDash, ph: viewPharm, mine: viewMine, debts: viewDebts, alerts: viewAlerts, settings: viewSettings })[S.tab] || viewPOS)();
+  (({ agent: viewAgent, pos: viewPOS, med: () => viewProducts("med"), cos: () => viewProducts("cos"), del: () => viewProducts("del"), dash: viewDash, ph: viewPharm, mine: viewMine, debts: viewDebts, alerts: viewAlerts, settings: viewSettings })[S.tab] || viewPOS)();
 }
 
 /* ============ سعر الدولار ============ */
@@ -263,7 +267,7 @@ function rateModal(auto) {
 
 /* ============ الكاشير ============ */
 function viewPOS() {
-  $("#main").innerHTML = `<div class="pos"><section class="card"><div class="row"><input id="q" placeholder="ابحث في الأدوية والكوزمتك والدليفري أو امسح الباركود" autocomplete="off"><button class="btn" id="cam">📷</button></div><div id="res" class="list" style="margin-top:6px"></div></section>
+  $("#main").innerHTML = `<div class="pos"><section class="card"><div class="row"><input id="q" placeholder="ابحث في الأدوية والكوزمتك والدليفري أو امسح الباركود" autocomplete="off"><button class="btn" id="cam">📷</button></div><button class="btn sec sm" id="lost-sale" style="margin-top:6px">تسجيل طلب لم يكتمل</button><div id="res" class="list" style="margin-top:6px"></div></section>
   <section class="card"><h3>الفاتورة</h3><div id="cart"></div>
   <div class="row"><div><label>خصم (ج)</label><input id="disc" type="number" inputmode="decimal" value="0"></div>
   <div><label>الدفع</label><select id="pay"><option value="transfer">تحويل</option><option value="cash">نقدي</option><option value="credit">آجل (دين)</option></select></div></div>
@@ -300,6 +304,17 @@ function viewPOS() {
     $("#tot").textContent = nf(cartTotals().total) + " ج";
     try { localStorage.cart = JSON.stringify(S.cart); } catch { }
   };
+  $("#lost-sale").onclick=()=>{
+    const m=modal('<h3>طلب لم يكتمل</h3><label>اسم الصنف<input id="lost-name" maxlength="90"></label><label>الكمية المطلوبة<input id="lost-qty" type="number" min="1" value="1"></label><label>السبب<select id="lost-why"><option value="stock">نفاد المخزون</option><option value="catalog">الصنف غير موجود في الدليل</option><option value="price">السعر</option></select></label><button class="btn" id="lost-save">تسجيل الطلب</button> <button class="btn sec" id="lost-cancel">إلغاء</button>');
+    const eventId=crypto.randomUUID();$("#lost-name",m).value=q.value;$("#lost-cancel",m).onclick=m.close;
+    $("#lost-save",m).onclick=async e=>{
+      const b=e.currentTarget,name=$("#lost-name",m).value.trim(),qty=Number($("#lost-qty",m).value);
+      if(name.length<2 || !Number.isInteger(qty)||qty<1||qty>100000)return toast("راجع اسم الصنف والكمية المطلوبة");
+      b.disabled=true;
+      try{await agentAPI("agentLostSale",{id:eventId,name,qty,reason:$("#lost-why",m).value});m.close();toast("تم تسجيل الطلب في تقرير الوكيل");}
+      catch(err){toast(err.message);}finally{b.disabled=false;}
+    };
+  };
   q.oninput = results;
   q.onkeydown = e => {
     if (e.key !== "Enter") return; const v = q.value.trim(); if (!v) return;
@@ -318,7 +333,7 @@ function viewPOS() {
 function checkout() {
   if (!S.cart.length) return toast("السلة فارغة");
   const rate = Number(S.settings.rate); if (!rate) return toast("أدخل سعر الدولار أولاً");
-  const items = S.cart.map(c => { const p = S.products.find(x => x.id === c.id); return { id: p.id, name: p.name, cat: catOf(p), qty: c.qty, price: priceSDG(p), cost: costOf(p) }; });
+  const items = S.cart.map(c => { const p = S.products.find(x => x.id === c.id); return { id: p.id, name: p.name, cat: catOf(p), qty: c.qty, price: priceSDG(p), cost: costOf(p), ...(liveOffer(p,basePrice(p),costOf(p)) ? { offerId:p.agentOffer.id, basePrice:basePrice(p) } : {}) }; });
   const subtotal = items.reduce((a, i) => a + i.price * i.qty, 0);
   const discount = Math.max(0, Number($("#disc").value) || 0), total = Math.max(0, subtotal - discount);
   const cost = items.reduce((a, i) => a + (i.cost || 0) * i.qty, 0);
@@ -530,7 +545,7 @@ function viewProducts(cat = "med") {
 }
 function productModal(p, bc = "", cat0 = "med") {
   const adm = isAdmin(), lock = p && !adm, cat = p ? catOf(p) : cat0;
-  const c0 = p ? r2(costOf(p)) : "", pr0 = p ? r2(priceSDG(p)) : "";
+  const c0 = p ? r2(costOf(p)) : "", pr0 = p ? r2(basePrice(p)) : "";
   const initM = p ? (p.markup ?? (c0 > 0 && pr0 > 0 ? Math.round((pr0 / c0 - 1) * 1000) / 10 : "")) : catMarkup(cat);
   let dirty = !p; // لا نعيد حساب الدولار إن لم تتغير التكلفة/السعر
   const m = modal(`<h3>${p ? "تعديل صنف" : "صنف جديد"}</h3>${lock ? `<p style="font-size:13px;color:var(--mut)">الصيدلي يستطيع تعديل الكمية فقط.</p>` : ""}
@@ -637,12 +652,61 @@ function aggItems(list) {
 function invRow(s) {
   return `<div data-id="${s.id}"><span>${esc(s.no)} <small>${fmtTime(toDate(s.createdAt))} • ${s.items.length} صنف${s.pay === "credit" ? " • آجل" : s.pay === "transfer" ? " • تحويل" : ""}</small><small style="color:var(--tx);white-space:normal">${s.items.map(i => `${esc(i.name)} ×${i.qty}`).join(" ، ")}</small></span><b>${nf(s.total)} ج</b></div>`;
 }
+async function agentAPI(action, data={}) {
+  const owner=auth.currentUser;
+  if(!owner)throw Error("سجّل الدخول مرة أخرى");
+  const r=await fetch("https://ronza-notifications.eljawaby.workers.dev/notifications",{method:"POST",headers:{Authorization:"Bearer "+await owner.getIdToken(),"Content-Type":"application/json"},body:JSON.stringify({data:{...data,action}})});
+  if(!r.ok)throw Error(({403:"الصلاحية غير متاحة لهذا الحساب",409:"تغيّرت حالة الربط أو العرض. حدّث الصفحة.",429:"اكتملت حصة أسئلة اليوم. تقارير الأرقام ما زالت متاحة."})[r.status]||"تعذر الاتصال بخدمة الوكيل");
+  if(auth.currentUser?.uid!==owner.uid)throw Error("تغيّر الحساب");
+  return (await r.json()).result;
+}
+async function viewAgent(){
+  if(!isAdmin())return;
+  const host=$("#main"), owner=auth.currentUser?.uid;
+  const active=()=>host.isConnected && owner===auth.currentUser?.uid && isAdmin() && S.tab==="agent";
+  host.textContent="جارٍ فتح وكيل رونزا…";
+  try{
+    const {mountAgent}=await import("./ronza-agent.js");
+    if(!active())return;
+    const productRef=id=>doc(db,"products",id);
+    agentView=mountAgent(host,{active,api:agentAPI,toast,products:()=>S.products,users:()=>S.users,base:basePrice,cost:costOf,
+      policy:()=>S.settings.agentPolicy||{},
+      savePolicy:policy=>updateDoc(doc(db,"settings","main"),{agentPolicy:policy}),
+      watch:(start,end,receive,error)=>onSnapshot(query(collection(db,"sales"),where("createdAt",">=",new Date(start)),where("createdAt","<",new Date(end))),{includeMetadataChanges:true},receive,error),
+      activate:(candidate,terms)=>runTransaction(db,async tx=>{
+        const ref=productRef(candidate.id), snap=await tx.get(ref), settings=await tx.get(doc(db,"settings","main")), p=snap.data();
+        if(!p || Number(settings.data()?.rate)!==Number(S.settings.rate) || Number(settings.data()?.round||1)!==Number(S.settings.round||1))throw Error("تغيّر سعر الصرف أو الصنف. حدّث الصفحة.");
+        if(terms.automatic){
+          const conf=settings.data()?.agentPolicy||{};
+          if(!conf.enabled || conf.pct!==terms.pct || conf.floor!==terms.floor || Date.now()-Number(settings.data()?.lastAutoOffer||0)<7*86400000)return false;
+          tx.update(doc(db,"settings","main"),{lastAutoOffer:Date.now()});
+        }
+        const price=offerPrice(basePrice(p),costOf(p),terms.pct,terms.floor);
+        if(!price || price!==candidate.price || !(p.qty>0) || p.cat!=="cos" || (p.expiry&&p.expiry<=terms.until) || terms.until<calendarDate() || liveOffer(p,basePrice(p),costOf(p)))throw Error("تغيّرت شروط الصنف أو يوجد عرض نشط.");
+        tx.update(ref,{agentOffer:{id:crypto.randomUUID(),price,until:terms.until,floor:terms.floor}});return true;
+      }),
+      end:(id,offerId)=>runTransaction(db,async tx=>{
+        const ref=productRef(id),snap=await tx.get(ref);
+        if(snap.data()?.agentOffer?.id!==offerId)throw Error("تغيّر العرض. راجع العرض الحالي.");
+        tx.update(ref,{agentOffer:null});
+      })
+    });
+    S.refresh=agentView.refresh;
+  }catch{if(active())host.textContent="تعذر تحميل الوكيل. أعد فتح التبويب بعد الاتصال.";}
+}
 function viewMine() {
   $("#main").innerHTML = `<div class="card"><button class="btn big" id="cls">🔒 إقفال حسابي وإرسال التقرير للمدير</button><p id="clsi" style="font-size:13px;color:var(--mut);text-align:center;margin:6px 0 0"></p></div>
-  <div class="card"><h3>💼 مبيعاتي اليوم — ${esc(S.profile.name)}</h3><div class="grid" id="mt"></div></div>
+  <div class="card"><button class="btn sec" id="agent-pair">ربط تلقرام بوكيل رونزا</button> <span id="pair-link"></span><h3>💼 مبيعاتي اليوم — ${esc(S.profile.name)}</h3><div class="grid" id="mt"></div></div>
   <div class="card"><h3>📅 هذا الشهر</h3><div class="grid" id="mm"></div></div>
   <div class="card"><h3>فواتيري اليوم</h3><div id="ml" class="list"></div></div>
   <div class="card"><h3>الأصناف التي بعتها اليوم</h3><div id="ma"></div></div>`;
+  $("#agent-pair").onclick=async e=>{
+    const b=e.currentTarget, out=$("#pair-link"); b.disabled=true;
+    try{
+      const {url}=await agentAPI("agentPair");if(!out.isConnected)return;
+      const link=document.createElement("a");link.href=url;link.textContent="افتح بوت رونزا واضغط بدء (صالح ١٠ دقائق)";link.target="_blank";link.rel="noopener";out.replaceChildren(link);
+    }catch(err){toast(err.message);}finally{b.disabled=false;}
+  };
   $("#cls").onclick = closeShift;
   S.refresh = () => {
     const t = sumSales(S.mineToday), m = sumSales(S.mineMonth);
