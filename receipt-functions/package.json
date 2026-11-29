@@ -1,0 +1,7 @@
+{
+  "name":"ronza-receipt-notifications",
+  "private":true,
+  "main":"index.cjs",
+  "engines":{"node":"22"},
+  "dependencies":{"firebase-admin":"^13.5.0","firebase-functions":"^6.6.0"}
+}
