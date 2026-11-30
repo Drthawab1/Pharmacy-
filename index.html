@@ -55,6 +55,20 @@ label{display:block;font-size:13px;color:var(--mut);margin:8px 0 3px}
 table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid var(--bd);text-align:right;font-size:14px}
 .alert{border-inline-start:4px solid var(--org);padding:6px 10px;margin:4px 0;background:#fffaf0;border-radius:6px;font-size:14px}
 .alert.red{border-color:var(--red);background:#fff5f5}
+
+.cashier-top{position:sticky;top:0;z-index:10;background:var(--p);width:100%;min-width:0}
+.cashier-top header,.cashier-top nav{position:static}
+.cashier-top nav{max-width:100%;overscroll-behavior-x:contain}
+.cashier-top nav button{flex:0 0 auto;white-space:nowrap;min-width:5.6em}
+.pos{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.pos>.card,.row>*,.catalog-scroll>div>span:first-child{min-width:0}
+.catalog-scroll{--row:4rem;max-height:calc(5 * var(--row));overflow-y:auto;overflow-x:hidden}
+.catalog-scroll>div{height:var(--row);padding:5px 6px}
+.catalog-scroll>div>span:first-child,.catalog-scroll small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.catalog-scroll b,.cartline b{white-space:nowrap}
+.cartline.unit-line{display:grid}
+@media(max-width:800px){.pos{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:540px){.cashier-top header{gap:5px;padding:6px 9px}.cashier-top header h1{min-width:65px}.cashier-top header .btn,.cashier-top header .badge{font-size:13px}.cashier-top nav button{padding:8px}.unit-line strong{overflow-wrap:anywhere}}
 </style>
 </head>
 <body>

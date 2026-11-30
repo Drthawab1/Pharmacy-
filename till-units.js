@@ -45,3 +45,13 @@ export function deliveryShare(sale) {
   const cost = delivered.reduce((sum, i) => sum + i.cost * i.qty, 0);
   return {total, profit: total - cost};
 }
+
+export function availableUnits(product, cart, unit, exclude) {
+  const pack = packSize(product);
+  let strips = Math.round(Number(product.qty) * pack);
+  for (const line of cart) {
+    if (line !== exclude && line.id === product.id)
+      strips -= line.qty * (line.unit === "strip" ? 1 : pack);
+  }
+  return Number.isSafeInteger(strips) ? Math.max(0, Math.floor(strips / (unit === "strip" ? 1 : pack))) : 0;
+}
