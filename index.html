@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#0f766e">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" href="icon-192.png?v=ronza13">
@@ -69,6 +69,22 @@ table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px so
 .cartline.unit-line{display:grid}
 @media(max-width:800px){.pos{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:540px){.cashier-top header{gap:5px;padding:6px 9px}.cashier-top header h1{min-width:65px}.cashier-top header .btn,.cashier-top header .badge{font-size:13px}.cashier-top nav button{padding:8px}.unit-line strong{overflow-wrap:anywhere}}
+
+.inventory-count{margin:8px 0 4px;color:var(--mut);font-size:.9rem}
+.item-number{color:var(--p);font-variant-numeric:tabular-nums;unicode-bidi:isolate}
+html,body,#root{min-width:0;max-width:100%;margin-inline:0}
+.modalbg{inset:0;justify-content:center;overflow:hidden}
+.modalbg>.modal{min-width:0;width:min(100%,560px);max-width:100%;max-height:92vh;max-height:92dvh;overflow-y:auto;overscroll-behavior:contain;padding-bottom:max(14px,env(safe-area-inset-bottom))}
+.modal input,.modal select,.modal textarea,.modal .row>div{min-width:0;max-width:100%;box-sizing:border-box}
+.product-dialog .row{flex-wrap:wrap}
+.product-dialog .row>div{flex:1 1 8rem}
+.product-dialog .row>.btn{white-space:normal}
+@media(max-width:600px){
+  .product-dialog .row:has(>div){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+  .product-dialog .modal{width:100%;border-radius:14px 14px 0 0}
+  .product-dialog .row:has(#fc)>div:last-child{grid-column:1/-1}
+}
+@media(max-width:350px){.product-dialog .row>div{flex-basis:100%}}
 </style>
 </head>
 <body>

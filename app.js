@@ -341,9 +341,14 @@ function rateModal(auto) {
 // Add more matches inside the five-row viewport as the cashier scrolls.
 function catalogList(element, renderRow, choose, empty) {
   let rows = [], count = 0, query;
+  const summary = document.createElement("p");
+  summary.className = "inventory-count";
+  summary.setAttribute("role","status");
+  element.before(summary);
+  let sequence = new Map();
   const append = () => {
     const end = Math.min(count + 30, rows.length);
-    element.insertAdjacentHTML("beforeend", rows.slice(count,end).map(renderRow).join(""));
+    element.insertAdjacentHTML("beforeend", rows.slice(count,end).map(p => renderRow(p,sequence.get(p.id))).join(""));
     count = end;
   };
   element.onscroll = () => {
@@ -353,7 +358,14 @@ function catalogList(element, renderRow, choose, empty) {
     const row = event.target.closest("[data-id]");
     if (row && element.contains(row)) choose(row.dataset.id);
   };
-  return (matches, search) => {
+  return (all, search) => {
+    const matches = search ? all.filter(p =>
+      String(p.name || "").toLowerCase().includes(search) || String(p.barcode || "").includes(search)) : all;
+    sequence = new Map(all.map((p,index)=>[p.id,index+1]));
+    const available = all.filter(p=>Number(p.qty)>0).length;
+    summary.textContent = "عدد الأصناف: "+all.length+" • المتوفر: "+available+
+      (search ? " • نتائج البحث: "+matches.length : "");
+
     const offset = query === search ? element.scrollTop : 0;
     const end = query === search ? Math.min(count, matches.length) : 0;
     query = search; rows = matches; count = 0;
@@ -375,14 +387,14 @@ function viewPOS() {
   <div id="creditBox" class="hide"><label>اسم العميل</label><input id="cn"><label>هاتف العميل</label><input id="cph" inputmode="tel"><label>تاريخ السداد</label><input id="cd" type="date"></div>
   <p id="fx-check" role="status"></p><div class="total" id="tot">0 ج</div><button class="btn big" id="co">✔ إتمام البيع وطباعة</button></section></div>`;
   const q = $("#q");
-  const showResults = catalogList($("#res"), p => {
+  const showResults = catalogList($("#res"), (p, number) => {
       const dl = p.expiry ? daysLeft(p.expiry) : 999;
       const paused=p.agentOffer?.until>=calendarDate()&&!activePrice(p,S.settings,calendarDate()).offer;
-      return `<div data-id="${p.id}"><span>${CATS[catOf(p)].icon} ${esc(p.name)}<small>${isAdmin() ? CATS[catOf(p)].label+" • " : ""}${p.barcode ? esc(p.barcode) + " • " : ""}مخزون: ${stockLabel(p)}${paused?" • العرض معلّق، السعر المعروض عادي":""}${dl <= (S.settings.warnDays || 60) ? ` <span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : "ينتهي بعد " + dl + " يوم"}</span>` : ""}</small></span><b>${nf(priceSDG(p))} ج</b></div>`;
+      return `<div data-id="${p.id}"><span><span class="item-number">${number}.</span> ${CATS[catOf(p)].icon} ${esc(p.name)}<small>${isAdmin() ? CATS[catOf(p)].label+" • " : ""}${p.barcode ? esc(p.barcode) + " • " : ""}مخزون: ${stockLabel(p)}${paused?" • العرض معلّق، السعر المعروض عادي":""}${dl <= (S.settings.warnDays || 60) ? ` <span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : "ينتهي بعد " + dl + " يوم"}</span>` : ""}</small></span><b>${nf(priceSDG(p))} ج</b></div>`;
     }, id => addToCart(id), "لا نتائج");
   const results = () => {
     const t = q.value.trim().toLowerCase();
-    showResults(t ? desk.products.filter(p => (p.name || "").toLowerCase().includes(t) || String(p.barcode || "").includes(t)) : desk.products, t);
+    showResults(desk.products, t);
   };
   const addToCart = id => {
     const p = desk.products.find(x => x.id === id); if (!p) return;
@@ -723,11 +735,10 @@ async function scan(cb) {
 function viewProducts(cat = "med") {
   const C = CATS[cat];
   $("#main").innerHTML = `<div class="card"><h3 style="margin:0 0 8px">${C.icon} ${C.label}</h3><div class="row"><input id="pq" placeholder="بحث في ${C.label} بالاسم أو الباركود"><button class="btn" id="pc">📷</button><button class="btn" id="pa">+ صنف</button></div><div id="pl" class="list catalog-scroll" tabindex="0" aria-label="قائمة الأصناف" style="margin-top:6px"></div></div>`;
-  const showProducts=catalogList($("#pl"), p=>{ const dl = p.expiry ? daysLeft(p.expiry) : 999; return `<div data-id="${p.id}"><span>${esc(p.name)}<small>${esc(p.barcode || "بدون باركود")} • مخزون ${stockLabel(p)}${p.expiry ? " • صلاحية " + p.expiry : ""} ${dl <= (S.settings.warnDays || 60) ? `<span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : dl + " يوم"}</span>` : ""}</small></span><span style="text-align:left"><b>${nf(priceSDG(p))} ج</b><small>${r2(toUSD(priceSDG(p)))}$</small></span></div>`; }, id=>productModal(S.products.find(p=>p.id===id)), "لا أصناف في "+C.label);
+  const showProducts=catalogList($("#pl"), (p, number) =>{ const dl = p.expiry ? daysLeft(p.expiry) : 999; return `<div data-id="${p.id}"><span><span class="item-number">${number}.</span> ${esc(p.name)}<small>${esc(p.barcode || "بدون باركود")} • مخزون ${stockLabel(p)}${p.expiry ? " • صلاحية " + p.expiry : ""} ${dl <= (S.settings.warnDays || 60) ? `<span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : dl + " يوم"}</span>` : ""}</small></span><span style="text-align:left"><b>${nf(priceSDG(p))} ج</b><small>${r2(toUSD(priceSDG(p)))}$</small></span></div>`; }, id=>productModal(S.products.find(p=>p.id===id)), "لا أصناف في "+C.label);
   const draw = () => {
     const t = $("#pq").value.trim().toLowerCase();
-    const l = S.products.filter(p => catOf(p) === cat && (!t || p.name.toLowerCase().includes(t) || (p.barcode || "").includes(t)));
-    showProducts(l,t);
+    showProducts(S.products.filter(p=>catOf(p)===cat), t);
   };
   $("#pq").oninput = draw; $("#pa").onclick = () => productModal(null, "", cat);
   $("#pc").onclick = () => scan(code => { const p = S.products.find(x => catOf(x) === cat && x.barcode === code); p ? productModal(p) : productModal(null, code, cat); });
@@ -752,6 +763,7 @@ function productModal(p, bc = "", cat0 = "med") {
   <div class="row"><div><label>رصيد المخزون</label><input id="fq" type="number" min="0" step="1" inputmode="numeric" value="${p&&p.qty%1?Math.round(p.qty*packSize(p)):p?.qty??""}"></div>
   <div><label>تاريخ الانتهاء</label><input id="fe" type="date" value="${p?.expiry || ""}" ${lock ? "disabled" : ""}></div></div>
   <div class="row" style="margin-top:12px"><button class="btn" id="fok">حفظ</button>${p?'<button class="btn sec" id="receive">توريد مشتريات</button>':""}${p && adm ? `<button class="btn danger" id="fdel">حذف</button>` : ""}<button class="btn sec" id="fx">إلغاء</button></div>`);
+  m.classList.add("product-dialog");
   const upd = () => {
     const c = Number($("#fc", m).value) || 0, pr = Number($("#fp", m).value) || 0, rt = Number(S.settings.rate) || 0;
     $("#fsd", m).innerHTML = rt
@@ -832,6 +844,7 @@ function receiveStock(product){
 function sumSales(l) { return { n: l.length, total: l.reduce((a, s) => a + (s.total || 0), 0), profit: l.reduce((a, s) => a + (s.profit || 0), 0) }; }
 function viewDash() {
   $("#main").innerHTML = `<div class="card"><h3>🔴 مباشر — اليوم</h3><div class="grid" id="td"></div></div>
+  <section class="card"><h3>إجمالي قيمة المخزون</h3><div class="grid" id="stock-value"></div><small id="stock-missing"></small></section>
   <div class="card"><div class="row"><h3 style="flex:1;margin:0">📅 الأرباح الشهرية</h3><input type="month" id="mp" value="${S.month}" style="max-width:170px"></div><div class="grid" id="mn" style="margin-top:8px"></div></div>
   <div class="card" id="alc" style="cursor:pointer"></div>
   <div class="card"><div class="row"><h3 style="flex:1;margin:0">آخر مبيعات اليوم</h3><button class="btn wa sm" id="dwa">تقرير اليوم واتساب</button></div><div id="ls" class="list"></div></div>`;
@@ -840,6 +853,20 @@ function viewDash() {
   const stat = (l, v) => `<div class="stat"><span>${l}</span><b>${v}</b></div>`;
   S.refresh = () => {
     const t = sumSales(S.todaySales), m = sumSales(S.monthSales);
+    let costTotal=0, saleTotal=0, missingCost=0, missingPrice=0;
+    for(const product of S.products){
+      const quantity=Number(product.qty);
+      if(!Number.isFinite(quantity)||quantity<=0)continue;
+      const cost=Number(product.costSDG || product.purchaseBasis?.costSDG);
+      const price=priceSDG(product);
+      if(Number.isFinite(cost)&&cost>0)costTotal+=quantity*cost;else missingCost++;
+      if(Number.isFinite(price)&&price>0)saleTotal+=quantity*price;else missingPrice++;
+    }
+    $("#stock-value").innerHTML=stat("بتكلفة الشراء المسجّلة",nf(costTotal)+" ج")+stat("بسعر البيع الحالي",nf(saleTotal)+" ج");
+    $("#stock-missing").textContent=[
+      missingCost ? "أصناف مستبعدة من إجمالي التكلفة لغياب تكلفة الشراء: "+missingCost : "",
+      missingPrice ? "أصناف مستبعدة من إجمالي البيع لغياب السعر: "+missingPrice : ""
+    ].filter(Boolean).join(" • ");
     $("#td").innerHTML = stat("المبيعات", nf(t.total) + " ج") + stat("الأرباح", nf(t.profit) + " ج") + stat("عدد الفواتير", t.n) + stat("بالدولار", "$" + (S.settings.rate ? (t.total / S.settings.rate).toFixed(0) : 0));
     $("#mn").innerHTML = stat("مبيعات الشهر", nf(m.total) + " ج") + stat("أرباح الشهر", nf(m.profit) + " ج") + stat("الفواتير", m.n) + stat("متوسط الفاتورة", nf(m.n ? m.total / m.n : 0) + " ج") + stat("نسبة الربح", (m.total ? (m.profit / m.total * 100).toFixed(1) : 0) + "%");
     $("#ls").innerHTML = S.todaySales.slice(0, 30).map(s => `<div data-id="${s.id}"><span>${esc(s.no)} <small>${fmtTime(toDate(s.createdAt)).slice(11)} • ${esc(s.cashier)} • ${s.items.length} صنف${s.pay === "credit" ? " • آجل" : s.pay === "transfer" ? " • تحويل" : ""}</small></span><b>${nf(s.total)} ج</b></div>`).join("") || `<p style="text-align:center;color:var(--mut)">لا مبيعات بعد</p>`;
