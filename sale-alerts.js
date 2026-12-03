@@ -21,6 +21,33 @@ export function resumeSalesAlerts() {
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync();});
   sync();
 }
+// Repair an existing personal opt-in without prompting or enabling a shared phone.
+let restoring;
+export function restorePersonalAlerts(api,uid){
+  if(restoring)return restoring;
+  async function restore(){
+    if(!navigator.onLine || supported() || Notification.permission!=="granted")return;
+    const prior=await self.RonzaInbox.device();
+    if(prior?.uid!==uid || !prior.key)return;
+    const reg=await navigator.serviceWorker.ready;
+    let sub=await reg.pushManager.getSubscription();
+    if(sub && (await api("agentPushStatus",{endpoint:sub.endpoint})).expired){
+      await sub.unsubscribe();
+      sub=null;
+    }
+    if(!sub){
+      const {key}=await api("agentPushKey");
+      sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:raw(key)});
+    }
+    if((await self.RonzaInbox.device())?.key!==prior.key)return;
+    await api("agentPushRegister",{subscription:sub.toJSON(),personalKey:prior.key});
+    if((await self.RonzaInbox.device())?.key!==prior.key)return;
+    await self.RonzaInbox.setDevice({...prior,endpoint:sub.endpoint,appKey:prior.appKey || Array.from(new Uint8Array(sub.options.applicationServerKey || []))});
+    reg.active?.postMessage({type:"sync-sales"});
+  }
+  restoring=restore().finally(()=>{restoring=null;});
+  return restoring;
+}
 export async function salesPushAPI(auth,action,data={}){
   const owner=auth.currentUser;
   if(!owner)throw Error("سجّل الدخول مرة أخرى.");
@@ -69,13 +96,13 @@ export function salesAlerts(modal,api,uid,{personalOnly=false,onTestStart=()=>{}
       let key;
       if(personal){
         const prior=await self.RonzaInbox.device();
-        key=prior?.uid===uid && prior.endpoint===sub.endpoint ? prior.key :
+        key=prior?.uid===uid ? prior.key :
           Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
       }
       const result=await api("agentPushRegister",{subscription:sub.toJSON(),...(personal?{personalKey:key}:{})});
       if(personal){
         if(!result.personal)throw Error("تحديث خدمة الإشعارات لم يكتمل بعد.");
-        await self.RonzaInbox.setDevice({uid,key,endpoint:sub.endpoint});
+        await self.RonzaInbox.setDevice({uid,key,endpoint:sub.endpoint,appKey:Array.from(appKey)});
       }else await self.RonzaInbox.clear();
       await markPushOwner(uid);localStorage.setItem("ronza-push-uid",uid);localStorage.notif="1";
       if(personalOnly){
@@ -106,6 +133,7 @@ export function salesAlerts(modal,api,uid,{personalOnly=false,onTestStart=()=>{}
 }
 export async function stopSalesAlerts(api){
   await self.RonzaInbox.clear();
+  await restoring?.catch(()=>{});
   await markPushOwner("");localStorage.removeItem("ronza-push-uid");localStorage.notif="0";
   const reg=await navigator.serviceWorker?.getRegistration(),sub=await reg?.pushManager?.getSubscription();
   if(sub){try{await api("agentPushStop",{endpoint:sub.endpoint});}finally{await sub.unsubscribe();}}

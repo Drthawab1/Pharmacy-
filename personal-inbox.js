@@ -16,7 +16,7 @@
     let seen = stored?.key === key ? stored.seen : [];
     let shown = 0;
     while (await same(key)) {
-      const r = await fetch(endpoint,{method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
+      const r = await fetch(endpoint,{signal:globalThis.AbortSignal?.timeout?.(5000),method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
         headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},body:JSON.stringify({seen})});
       if (!r.ok) throw Error("تعذرت مزامنة إشعارات المبيعات.");
       const {items,count} = await r.json();
@@ -37,6 +37,19 @@
   }
   self.RonzaInbox = {
     device,
+    async rotate(registration,event) {
+      const current=await device();
+      if(!current?.key)return;
+      const options=event.oldSubscription?.options || (current.appKey?.length ? {userVisibleOnly:true,applicationServerKey:new Uint8Array(current.appKey)} : null);
+      let sub=event.newSubscription || await registration.pushManager.getSubscription();
+      if(!sub && options)sub=await registration.pushManager.subscribe(options);
+      if(!sub)return;
+      const response=await fetch(endpoint,{method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
+        headers:{Authorization:"Bearer "+current.key,"Content-Type":"application/json"},
+        body:JSON.stringify({previousEndpoint:current.endpoint,subscription:sub.toJSON()})});
+      if(!response.ok)throw Error("تعذّر تجديد اشتراك الجهاز.");
+      if(await same(current.key))await put("personal-device",{...current,endpoint:sub.endpoint});
+    },
     setDevice: d => put("personal-device",d),
     async clear() {
       const cache=await caches.open(cacheName);

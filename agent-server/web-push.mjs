@@ -1,4 +1,4 @@
-import {registerDevice,wakePersonalDevices} from "./personal-push.mjs";
+import {registerDevice,wakePersonalDevices,validEndpoint,validateSubscription} from "./personal-push.mjs";
 const utf=new TextEncoder();
 const pack=(...parts)=>Uint8Array.from(parts.flatMap(x=>Array.from(x)));
 const base=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");
@@ -25,13 +25,9 @@ export async function encryptedPush(sub,message){
   const ciphertext=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,plaintext);
   return pack(salt,[0,0,16,0,65],publicKey,new Uint8Array(ciphertext));
 }
-function allowed(endpoint){
-  try{const u=new URL(endpoint);return u.protocol==="https:"&&!u.username&&!u.password&&!u.port&&u.pathname.length>2&&
-    (u.hostname==="web.push.apple.com"||u.hostname.endsWith(".push.apple.com")||u.hostname==="fcm.googleapis.com"||u.hostname==="updates.push.services.mozilla.com");}catch{return false;}
-}
 function publicVapid(jwk){return base(pack([4],unbase(jwk.x),unbase(jwk.y)));}
 export async function sendWebPush(env,sub,payload){
-  if(!allowed(sub.endpoint))return 400;
+  if(!validEndpoint(sub.endpoint))return 400;
   const jwk=JSON.parse(env.RONZA_WEB_PUSH_JWK);
   const signing=await crypto.subtle.importKey("jwk",jwk,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
   const jwt=b64json({typ:"JWT",alg:"ES256"})+"."+b64json({aud:new URL(sub.endpoint).origin,exp:epoch()+3600,sub:"https://drthawab1.github.io/Pharmacy-/"});
@@ -46,15 +42,17 @@ export async function pushAction(env,input,uid){
   if(input.action==="agentPushKey")return {key:publicVapid(JSON.parse(env.RONZA_WEB_PUSH_JWK))};
   if(input.action==="agentPushRegister"){
     const {endpoint,keys}=input.subscription||{};
-    if(typeof endpoint!=="string"||endpoint.length>2048||!allowed(endpoint)||!/^[A-Za-z0-9_-]{87}$/.test(keys?.p256dh)||!/^[A-Za-z0-9_-]{22}$/.test(keys?.auth))fail(400);
-    await crypto.subtle.importKey("raw",unbase(keys.p256dh),{name:"ECDH",namedCurve:"P-256"},false,[]);
-    const upsert=db.prepare("INSERT INTO ronza_push_device(endpoint,uid,p256dh,auth,created) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth").bind(endpoint,uid,keys.p256dh,keys.auth,Date.now());
+    await validateSubscription(input.subscription);
+    const upsert=db.prepare("INSERT INTO ronza_push_device(endpoint,uid,p256dh,auth,created) VALUES(?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET created=CASE WHEN uid<>excluded.uid THEN excluded.created ELSE created END,uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth").bind(endpoint,uid,keys.p256dh,keys.auth,Date.now());
     await registerDevice(db,upsert,endpoint,uid,input.personalKey);
     return {registered:true,personal:input.personalKey!==undefined};
   }
   if(typeof input.endpoint!=="string")fail(400);
   const row=await db.prepare("SELECT * FROM ronza_push_device WHERE uid=? AND endpoint=?").bind(uid,input.endpoint).first();
-  if(input.action==="agentPushStatus")return {registered:!!row};
+  if(input.action==="agentPushStatus"){
+    const personal=row && await db.prepare("SELECT wake_after FROM ronza_push_personal WHERE endpoint=? AND uid=?").bind(input.endpoint,uid).first();
+    return {registered:!!row,expired:personal?.wake_after===-1};
+  }
   if(input.action==="agentPushStop"){
     await db.batch([db.prepare("DELETE FROM ronza_push_job WHERE endpoint=? AND uid=?").bind(input.endpoint,uid),db.prepare("DELETE FROM ronza_push_device WHERE endpoint=? AND uid=?").bind(input.endpoint,uid)]);
     return {stopped:true};
@@ -62,7 +60,10 @@ export async function pushAction(env,input,uid){
   if(input.action!=="agentPushTest"||!row)fail(409);
   const status=await sendWebPush(env,row,{uid,title:"إشعار تجريبي من صيدلية رونزا",body:"هذا الجهاز يستقبل إشعارات فواتير الصيادلة.",tag:"ronza-push-test"});
   if(status===410||status===404){
-    await db.prepare("DELETE FROM ronza_push_device WHERE endpoint=? AND uid=?").bind(row.endpoint,uid).run();
+    await db.batch([
+      db.prepare("UPDATE ronza_push_personal SET wake_after=-1 WHERE endpoint=? AND uid=?").bind(row.endpoint,uid),
+      db.prepare("DELETE FROM ronza_push_device WHERE endpoint=? AND uid=? AND NOT EXISTS (SELECT 1 FROM ronza_push_personal WHERE endpoint=? AND uid=?)").bind(row.endpoint,uid,row.endpoint,uid)]);
+
     fail(410);
   }
   if(status<200||status>=300)fail(502);return {accepted:true};

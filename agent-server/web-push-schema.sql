@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS ronza_push_personal (
 );
 CREATE INDEX IF NOT EXISTS ronza_device_pending ON ronza_push_job(endpoint,uid,created);
 CREATE TRIGGER IF NOT EXISTS ronza_personal_new_sale AFTER INSERT ON ronza_push_job BEGIN
-  UPDATE ronza_push_personal SET wake_after=0 WHERE endpoint=NEW.endpoint AND uid=NEW.uid;
+  UPDATE ronza_push_personal SET wake_after=0 WHERE endpoint=NEW.endpoint AND uid=NEW.uid AND wake_after>=0;
 END;
 CREATE TRIGGER IF NOT EXISTS ronza_push_device_removed AFTER DELETE ON ronza_push_device BEGIN
   DELETE FROM ronza_push_personal WHERE endpoint=OLD.endpoint AND uid=OLD.uid;

@@ -80,3 +80,45 @@ test("a signed-out device replays sales in order, resumes a broken acknowledgeme
   await self.RonzaInbox.clear();
   assert.equal(await self.RonzaInbox.sync(reg),0);
 });
+
+test("an expired subscription retains new sales and moves only this installation's pending invoices",async()=>{
+  const {db,env,sql}=database(),now=Date.now();
+  await enroll(db,"old","manager",secret);
+  await enroll(db,"second","manager","cd".repeat(32));
+  const sale=id=>sql.prepare("INSERT INTO invoice_outbox VALUES(?,?,?,?)")
+    .run(String(id),String(id),JSON.stringify({cashier:"Test",total:250}),new Date(now).toISOString());
+  sale(1); sale(2);
+  await deviceInbox(request(secret,["1"]),env,headers);
+  await wakePersonalDevices(env,async(_,d,p)=>{
+    if(d.endpoint==="old")assert.equal(p.tag,"ronza-sale-2");
+    return d.endpoint==="old"?410:201;
+  },now);
+  sale(3);
+  assert.equal(sql.prepare("SELECT wake_after FROM ronza_push_personal WHERE endpoint='old'").get().wake_after,-1);
+  await enroll(db,"new","manager",secret);
+  const page=async key=>(await (await deviceInbox(request(key),env,headers)).json()).items.map(i=>i.sale);
+  assert.deepEqual(await page(secret),["2","3"]);
+  assert.deepEqual(await page("cd".repeat(32)),["1","2","3"]);
+  assert.equal(sql.prepare("SELECT count(*) n FROM ronza_push_device WHERE endpoint='old'").get().n,0);
+  await deviceInbox(request(secret,["2","3"]),env,headers);
+  await enroll(db,"new","manager",secret);
+  assert.deepEqual(await page(secret),[]);
+  sql.close();
+});
+
+test("background rotation requires the old device credential and can retry after a lost response",async()=>{
+  const {db,env,sql}=database();
+  const old="https://web.push.apple.com/previous",endpoint="https://web.push.apple.com/renewed";
+  await enroll(db,old,"manager",secret);
+  sql.prepare("INSERT INTO invoice_outbox VALUES(?,?,?,?)").run("abc","2",'{"total":15}',new Date().toISOString());
+  const kp=await crypto.subtle.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);
+  const keys={p256dh:Buffer.from(await crypto.subtle.exportKey("raw",kp.publicKey)).toString("base64url"),auth:Buffer.alloc(16,1).toString("base64url")};
+  const rotate=key=>deviceInbox(new Request("https://example.org/sales-inbox",{method:"POST",headers:{Authorization:"Bearer "+key},body:JSON.stringify({previousEndpoint:old,subscription:{endpoint,keys}})}),env,headers);
+  assert.equal((await rotate("bc".repeat(32))).status,403);
+  assert.equal((await rotate(secret)).status,204);
+  assert.equal((await rotate(secret)).status,204);
+  assert.equal(sql.prepare("SELECT endpoint FROM ronza_push_job").get().endpoint,endpoint);
+  const page=await (await deviceInbox(request(secret),env,headers)).json();
+  assert.equal(page.items[0].no,"2");
+  sql.close();
+});

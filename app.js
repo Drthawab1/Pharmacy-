@@ -1,5 +1,5 @@
 import {reverseSale} from "./invoice-return.js";
-import {salesPushAPI,salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts} from "./sale-alerts.js";
+import {salesPushAPI,salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts,restorePersonalAlerts} from "./sale-alerts.js";
 import {availableUnits, packSize, stockAfter, stockLabel, scopedCategory, accountTill, saleTill, deliveryShare} from "./till-units.js";
 import {activePrice, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
@@ -126,6 +126,14 @@ async function enter(u) {
   if (!ps || !ps.exists() || ps.data().disabled) { toast("الحساب غير مفعّل أو غير موجود"); await signOut(auth); return; }
   S.user = u; S.profile = { ...ps.data(), uid: u.uid };
   void markPushOwner(isAdmin()?u.uid:"").catch(()=>{});
+  if(isAdmin()){
+    const restore=()=>{if(!document.hidden && auth.currentUser?.uid===u.uid)
+      void restorePersonalAlerts(agentAPI,u.uid).catch(()=>{});};
+    window.addEventListener("online",restore);
+    document.addEventListener("visibilitychange",restore);
+    S.unsubs.push(()=>{window.removeEventListener("online",restore);document.removeEventListener("visibilitychange",restore);});
+    restore();
+  }
   startListeners(); showApp();
 }
 
@@ -306,14 +314,15 @@ function showApp() {
 
   }
   $("#prBtn").onclick=()=>{
-    const m=modal('<h3>طابعة الفواتير</h3><p>للطباعة عبر الشبكة وصّل الجوال والطابعة بنفس الشبكة. يمكن توصيل الطابعة بالراوتر بكابل شبكة.</p><button class="btn" id="wifi-print">طابعة Wi-Fi / شبكة</button> <button class="btn sec" id="bt-print">طابعة بلوتوث</button> <button class="btn sec sm" id="pr-close">إغلاق</button>');
+    const m=modal('<h3>طابعة الفواتير</h3><p>للطباعة عبر الشبكة وصّل الجوال والطابعة بنفس الشبكة. على الآيفون اختر طابعة تدعم AirPrint. يمكن توصيل الطابعة بالراوتر بكابل شبكة.</p><button class="btn" id="wifi-print">طابعة Wi-Fi / شبكة</button> <button class="btn sec" id="bt-print">طابعة بلوتوث</button> <button class="btn sec sm" id="pr-close">إغلاق</button>');
     $("#pr-close",m).onclick=m.close;
     $("#wifi-print",m).onclick=()=>{
       localStorage.printMode="network";m.close();$("#prBtn").textContent="🖨 طابعة الشبكة";
       const options=modal('<h3>طابعة الشبكة</h3><p>عند طباعة الفاتورة اختر اسم الطابعة من نافذة طباعة الجهاز. للتأكد الآن افتح صفحة اختبار.</p><button class="btn" id="sample">اختيار الطابعة وطباعة اختبار</button> <button class="btn sec" id="later">تم</button>');
       $("#later",options).onclick=options.close;
-      $("#sample",options).onclick=()=>{options.close();const c=document.createElement("canvas");c.width=500;c.height=180;const g=c.getContext("2d");g.fillStyle="white";g.fillRect(0,0,500,180);g.fillStyle="black";g.textAlign="center";g.font="28px sans-serif";g.fillText("صيدلية رونزا · اختبار طابعة الشبكة",250,88);printNormal(c,null);};
+      $("#sample",options).onclick=()=>{options.close();const c=document.createElement("canvas");c.width=500;c.height=180;const g=c.getContext("2d");g.fillStyle="white";g.fillRect(0,0,500,180);g.fillStyle="black";g.textAlign="center";g.font="28px sans-serif";g.fillText("صيدلية رونزا · اختبار طابعة الشبكة",250,88);printNormal(c);};
     };
+    $("#bt-print",m).hidden=!navigator.bluetooth?.requestDevice;
     $("#bt-print",m).onclick=async()=>{try{await connectPrinter();localStorage.printMode="bluetooth";m.close();toast("تم اختيار طابعة البلوتوث");}catch(e){toast(e.message);}};
   };
   if (isAdmin()) $("#rateBadge").onclick = () => rateModal(false);
@@ -597,7 +606,7 @@ async function showReceipt(sale, autoPrint) {
   sale={...sale,storedNo:sale.no,no:display.no,shiftDay:display.shiftDay};
   const c = receiptCanvas(sale);
   const m = modal(`<h3>🧾 فاتورة ${esc(sale.no)}</h3><img class="rcpt" src="${c.toDataURL()}" style="width:260px">
-  <div class="row" style="flex-wrap:wrap"><button class="btn" id="rp">🖨 طباعة بلوتوث</button><button class="btn sec" id="rn">طباعة شبكة / Wi-Fi</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
+  <div class="row" style="flex-wrap:wrap">${navigator.bluetooth?.requestDevice ? '<button class="btn" id="rp">🖨 طباعة بلوتوث</button>' : ""}<button class="btn" id="rn">🖨 طباعة شبكة / Wi-Fi</button><button class="btn sec" id="rs" hidden>مشاركة الفاتورة للطباعة</button>${isAdmin() && sale.id ? `<button class="btn danger" id="rd">🗑 حذف الفاتورة</button>` : ""}<button class="btn sec" id="rx">إغلاق</button></div>`);
   $("#rx", m).onclick = m.close;
   $("#rd", m) && ($("#rd", m).onclick = async () => {
     if (!confirm("حذف الفاتورة نهائياً وإرجاع كمياتها للمخزون؟")) return;
@@ -621,17 +630,30 @@ async function showReceipt(sale, autoPrint) {
       button.disabled = false;
     }
   });
-  $("#rp", m).onclick = () => printReceipt(sale);
-  $("#rn", m).onclick = () => printNormal(c, sale);
-  if(autoPrint && localStorage.printMode==="network")printNormal(c,sale);else if (autoPrint && PR.ch) printReceipt(sale);
+  if($("#rp", m)) $("#rp", m).onclick = () => printReceipt(sale);
+  if(navigator.canShare && navigator.share){
+    c.toBlob(blob=>{
+      if(!blob || !m.isConnected)return;
+      const files=[new File([blob],"Ronza-"+sale.no+".png",{type:"image/png"})];
+      if(!navigator.canShare({files}))return;
+      const share=$("#rs",m);share.hidden=false;
+      share.onclick=()=>navigator.share({files}).catch(e=>{if(e.name!=="AbortError")toast("تعذّرت مشاركة الفاتورة.");});
+    },"image/png");
+  }
+  $("#rn", m).onclick = () => printNormal(c);
+  if(autoPrint && localStorage.printMode==="network")printNormal(c);else if (autoPrint && PR.ch) printReceipt(sale);
 }
 
-/* ---- طباعة عادية ثم فتح واتساب المدير تلقائياً بنص الفاتورة ---- */
-function printNormal(c, sale) {
+// The receipt pixels already exist. Open the system print sheet in the click handler.
+function printNormal(canvas) {
   document.getElementById("network-print-page")?.remove();
-  const img=new Image();img.id="network-print-page";img.alt="فاتورة رونزا";
-  img.onload=()=>{window.addEventListener("afterprint",()=>img.remove(),{once:true});window.print();};
-  img.src=c.toDataURL();document.body.append(img);
+  canvas.id="network-print-page";
+  canvas.style.width=localStorage.paper==="576"?"80mm":"58mm";
+  document.body.append(canvas);
+  const cleanup=()=>canvas.remove();
+  window.addEventListener("afterprint",cleanup,{once:true});
+  try { window.print(); }
+  catch { cleanup(); toast("تعذّر فتح نافذة الطباعة على هذا الجهاز."); }
 }
 
 /* ---- طباعة بلوتوث (ESC/POS صورة، تدعم العربية) ---- */
@@ -639,7 +661,7 @@ let PR = { dev: null, ch: null };
 const LOGO_PR = new Image(); LOGO_PR.src = "logo-print.png"; // شعار الإيصال (أبيض وأسود للطابعة الحرارية)
 const SERVICES = ["000018f0-0000-1000-8000-00805f9b34fb", "0000ffe0-0000-1000-8000-00805f9b34fb", "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "0000ff00-0000-1000-8000-00805f9b34fb", "0000fff0-0000-1000-8000-00805f9b34fb", "0000ae30-0000-1000-8000-00805f9b34fb"];
 async function connectPrinter() {
-  if (!navigator.bluetooth) throw new Error("المتصفح لا يدعم البلوتوث — استخدم Chrome على الأندرويد");
+  if (!navigator.bluetooth) throw new Error("الطباعة بالبلوتوث غير متاحة من هذا المتصفح. اختر طباعة الشبكة من الفاتورة.");
   const dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
   await openGatt(dev);
 }

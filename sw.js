@@ -1,5 +1,5 @@
 importScripts("./personal-inbox.js");
-const C="ronza-cashier-v17";
+const C="ronza-cashier-v18";
 self.addEventListener("install",e=>self.skipWaiting());
 self.addEventListener("activate",e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x==="pharm-v2"||(x.startsWith("ronza-cashier-")&&x!==C)).map(x=>caches.delete(x)))).then(()=>clients.claim())));
 self.addEventListener("fetch",e=>{
@@ -14,7 +14,12 @@ self.addEventListener("push",event=>event.waitUntil((async()=>{
   if(p.sync) {
     const device=await self.RonzaInbox.device();
     if(device && device.uid===p.uid) {
-      try { await self.RonzaInbox.sync(self.registration); return; } catch {}
+      try { if(await self.RonzaInbox.sync(self.registration)>0)return; } catch {}
+      // A wake can arrive after foreground catch-up, or before the inbox network is reachable.
+      if(typeof p.tag==="string" && p.tag.startsWith("ronza-sale-")){
+        await self.registration.showNotification(p.title,{body:p.body,tag:p.tag,icon:new URL("icon-192.png",self.registration.scope).href});
+        return;
+      }
     }
     await self.registration.showNotification("مبيعات رونزا",{body:"افتح الكاشير لاستدراك إشعارات المبيعات.",tag:"ronza-inbox"});
     return;
@@ -48,4 +53,8 @@ self.addEventListener("notificationclick",event=>{
 
 self.addEventListener("message",event=>{
   if(event.data?.type==="sync-sales")event.waitUntil(self.RonzaInbox.sync(self.registration).catch(()=>{}));
+});
+
+self.addEventListener("pushsubscriptionchange",event=>{
+  event.waitUntil(self.RonzaInbox.rotate(self.registration,event).then(()=>self.RonzaInbox.sync(self.registration)));
 });
