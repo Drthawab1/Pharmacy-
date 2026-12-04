@@ -1,7 +1,18 @@
 export const packSize = p => Number.isInteger(p?.stripsPerBox) && p.stripsPerBox > 0 ? p.stripsPerBox : 1;
+const pieceLabels = new Map([["strip", "شريط"], ["injection", "حقنة"], ["syrup", "شراب"]]);
+export function pieceType(p) {
+  return pieceLabels.has(p?.pieceType) ? p.pieceType : "strip";
+}
+export function pieceLabel(p) {
+  return pieceLabels.get(pieceType(p));
+}
+export function sellsPieces(p) {
+  return packSize(p) > 1 || pieceType(p) !== "strip";
+}
 export const stockLabel = p => {
   const pack=packSize(p), strips=Math.round(Number(p.qty||0)*pack);
-  return Math.floor(strips/pack)+" علبة"+(strips%pack?" + "+strips%pack+" شريط":"");
+  if (pack === 1 && pieceType(p) !== "strip") return strips+" "+pieceLabel(p);
+  return Math.floor(strips/pack)+" علبة"+(strips%pack?" + "+strips%pack+" "+pieceLabel(p):"");
 };
 export function stockAfter(cart,lookup){
   const remaining=new Map();
@@ -9,7 +20,7 @@ export function stockAfter(cart,lookup){
     const p=lookup(line.id);
     if(!p || !Number.isSafeInteger(line.qty) || line.qty<1)throw Error("راجع كمية الصنف.");
     const pack=packSize(p),unit=line.unit||"box";
-    if(!["box","strip"].includes(unit)||unit==="strip"&&pack<2)throw Error("راجع وحدة البيع للصنف "+p.name);
+    if(!["box","strip"].includes(unit)||unit==="strip"&&!sellsPieces(p))throw Error("راجع وحدة البيع للصنف "+p.name);
     const available=remaining.get(line.id)??Math.round(Number(p.qty)*pack);
     const used=line.qty*(unit==="box"?pack:1);
     if(!Number.isSafeInteger(available)||!Number.isSafeInteger(used)||available<used)throw Error("الكمية تتجاوز المخزون المتاح من "+p.name);

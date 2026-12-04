@@ -1,6 +1,6 @@
 import {reverseSale} from "./invoice-return.js";
 import {salesPushAPI,salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts,restorePersonalAlerts} from "./sale-alerts.js";
-import {availableUnits, packSize, stockAfter, stockLabel, scopedCategory, accountTill, saleTill, deliveryShare} from "./till-units.js";
+import {availableUnits, pieceType, pieceLabel, sellsPieces, packSize, stockAfter, stockLabel, scopedCategory, accountTill, saleTill, deliveryShare} from "./till-units.js";
 import {activePrice, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
@@ -80,7 +80,7 @@ function changeTill(settings) {
       let adjusted=false;
       for(const line of S.cart){
         const p=products.get(line.id),unit=line.unit||"box";
-        const max=p && (unit==="box" || unit==="strip" && packSize(p)>1) ? availableUnits(p,kept,unit) : 0;
+        const max = p && (unit==="box" || unit==="strip" && sellsPieces(p)) ? availableUnits(p,kept,unit) : 0;
         const qty=Number.isSafeInteger(line.qty)?Math.min(max,line.qty):0;
         if(qty>0)kept.push({...line,qty});
         if(qty<1||qty!==line.qty)adjusted=true;
@@ -426,7 +426,7 @@ function viewPOS() {
     const p = desk.products.find(x => x.id === id); if (!p) return;
     if (p.expiry && daysLeft(p.expiry) < 0 && !confirm("هذا الصنف منتهي الصلاحية! متابعة؟")) return;
     const boxRoom = availableUnits(p,desk.cart,"box");
-    const unit = boxRoom ? "box" : packSize(p)>1 && !desk.cart.some(line=>line.id===id) && availableUnits(p,desk.cart,"strip") ? "strip" : null;
+    const unit = boxRoom ? (packSize(p)===1 && pieceType(p)!=="strip" ? "strip" : "box") : sellsPieces(p) && !desk.cart.some(line=>line.id===id) && availableUnits(p,desk.cart,"strip") ? "strip" : null;
     if (!unit) return toast("لا توجد علبة إضافية متاحة من "+p.name+" • المخزون: "+stockLabel(p));
     const c=desk.cart.find(line=>line.id===id && (line.unit||"box")===unit);
     if(c)c.qty++;else desk.cart.push({id,qty:1,unit});
@@ -441,7 +441,7 @@ function viewPOS() {
     box.innerHTML=desk.cart.map((c,index)=>{
       const p=desk.products.find(x=>x.id===c.id);if(!p)return "";
       const price=quoteCart([{...c,qty:1}],()=>p,S.settings,0,calendarDate()).lines[0]?.price;
-      return `<div class="cartline unit-line"><strong>${esc(p.name)}${isAdmin()?" · "+CATS[catOf(p)].label:""}</strong><select aria-label="وحدة البيع" data-unit="${index}"><option value="box">علبة</option>${packSize(p)>1?'<option value="strip" '+(c.unit==="strip"?"selected":"")+'>شريط</option>':""}</select><input aria-label="الكمية" type="number" min="1" step="1" inputmode="numeric" max="${availableUnits(p,desk.cart,c.unit||'box',c)}" data-qty="${index}" value="${c.qty}"><b>${formatFX(price*c.qty)} ج</b><button data-remove="${index}" aria-label="إزالة">×</button></div>`;
+      return `<div class="cartline unit-line"><strong>${esc(p.name)}${isAdmin()?" · "+CATS[catOf(p)].label:""}</strong><select aria-label="وحدة البيع" data-unit="${index}"><option value="box">علبة</option>${sellsPieces(p) ? `<option value="strip" ${c.unit==="strip"?"selected":""}>${pieceLabel(p)}</option>` : ""}</select><input aria-label="الكمية" type="number" min="1" step="1" inputmode="numeric" max="${availableUnits(p,desk.cart,c.unit||'box',c)}" data-qty="${index}" value="${c.qty}"><b>${formatFX(price*c.qty)} ج</b><button data-remove="${index}" aria-label="إزالة">×</button></div>`;
     }).join("") || '<p style="text-align:center">السلة فارغة</p>';
     box.querySelectorAll("[data-remove]").forEach(b=>b.onclick=()=>{desk.cart.splice(+b.dataset.remove,1);cart();});
     box.querySelectorAll("[data-unit]").forEach(el=>el.onchange=()=>{const line=desk.cart[+el.dataset.unit];const p=desk.products.find(x=>x.id===line.id);
@@ -452,7 +452,7 @@ function viewPOS() {
       const p=desk.products.find(x=>x.id===line.id);
       el.oninput=()=>{
         const max=availableUnits(p,desk.cart,line.unit||"box",line);
-        if(el.valueAsNumber>max){el.value=String(max);toast("أقصى كمية متاحة: "+max+" "+(line.unit==="strip"?"شريط":"علبة"));}
+        if(el.valueAsNumber>max){el.value=String(max);toast("أقصى كمية متاحة: "+max+" "+(line.unit==="strip"?pieceLabel(p):"علبة"));}
         if(!Number.isSafeInteger(el.valueAsNumber)||el.valueAsNumber<1){$("#co").disabled=true;return;}
         line.qty=el.valueAsNumber;
         const price=quoteCart([{...line,qty:1}],()=>p,S.settings,0,calendarDate()).lines[0]?.price;
@@ -543,12 +543,12 @@ async function checkout(desk, till) {
       const remaining=stockAfter(order,id=>inventory.get(id));
       const checked=quoteCart(order,id=>inventory.get(id),settings,discount,calendarDate());
       if(checked.reason)throw Error(checked.reason);
-      if(checked.lines.some((l,i)=>l.pack!==shown.lines[i].pack || l.price!==shown.lines[i].price || l.offer?.id!==shown.lines[i].offer?.id))
+      if(checked.lines.some((l,i)=>l.pieceType!==shown.lines[i].pieceType || l.pack!==shown.lines[i].pack || l.price!==shown.lines[i].price || l.offer?.id!==shown.lines[i].offer?.id))
         throw Error("تغيّر سعر صنف أثناء البيع. راجع السعر الجديد ثم أكّد الفاتورة.");
       const items=checked.lines.map(l=>{
         const p=inventory.get(l.id);
         const cost=Number(p.costUSD)>0?Number(p.costUSD)*Number(settings.rate):Number(p.costSDG);
-        return {id:l.id,name:l.name+(l.unit==="strip"?" (شريط)":" (علبة)"),productName:l.name,cat:catOf(p),qty:l.qty,unit:l.unit,stripsPerBox:l.pack,stockBoxes:l.stockBoxes,price:l.price,cost:cost/(l.unit==="strip"?l.pack:1),
+        return {id:l.id,name:l.name+" ("+(l.unit==="strip"?pieceLabel(p):"علبة")+")",productName:l.name,cat:catOf(p),qty:l.qty,unit:l.unit, pieceType:l.pieceType,stripsPerBox:l.pack,stockBoxes:l.stockBoxes,price:l.price,cost:cost/(l.unit==="strip"?l.pack:1),
           protectedCost:l.fx.floor,minimumNet:l.minimum,...(l.offer?{offerId:l.offer.id,basePrice:l.base}:{})};
       });
       const cost=items.reduce((n,i)=>n+i.cost*i.qty,0);
@@ -799,12 +799,17 @@ function productModal(p, bc = "", cat0 = "med") {
   <div><label>نسبة الربح %</label><input id="fm" type="number" step="0.1" inputmode="decimal" value="${initM}" ${lock ? "disabled" : ""}></div>
   <div><label>سعر بيع العلبة (ج)</label><input id="fp" type="number" step="0.01" inputmode="decimal" value="${pr0}" ${lock ? "disabled" : ""}></div></div>
   <p id="fsd" style="color:var(--p);font-weight:bold;margin:6px 0;font-size:14px"></p>
-  <label>عدد الأشرطة في العلبة</label><input id="pack" type="number" min="1" max="1000" step="1" value="${packSize(p)}" ${lock?"disabled":""}>
-  <label>وحدة إدخال رصيد المخزون</label><select id="stock-unit"><option value="box">علبة</option><option value="strip" ${p&&p.qty%1?"selected":""}>شريط</option></select>
+  <label for="piece-type">الوحدة داخل العلبة</label><select id="piece-type" ${lock?"disabled":""}>${["strip","injection","syrup"].map(type=>`<option value="${type}" ${pieceType(p)===type?"selected":""}>${pieceLabel({pieceType:type})}</option>`).join("")}</select>
+  <label for="pack">عدد الوحدات في العلبة</label><input id="pack" type="number" min="1" max="1000" step="1" value="${packSize(p)}" ${lock?"disabled":""}>
+  <label>وحدة إدخال رصيد المخزون</label><select id="stock-unit"><option value="box">علبة</option><option value="strip" ${p&&p.qty%1?"selected":""}>${pieceLabel(p)}</option></select>
   <div class="row"><div><label>رصيد المخزون</label><input id="fq" type="number" min="0" step="1" inputmode="numeric" value="${p&&p.qty%1?Math.round(p.qty*packSize(p)):p?.qty??""}"></div>
   <div><label>تاريخ الانتهاء</label><input id="fe" type="date" value="${p?.expiry || ""}" ${lock ? "disabled" : ""}></div></div>
   <div class="row" style="margin-top:12px"><button class="btn" id="fok">حفظ</button>${p?'<button class="btn sec" id="receive">توريد مشتريات</button>':""}${p && adm ? `<button class="btn danger" id="fdel">حذف</button>` : ""}<button class="btn sec" id="fx">إلغاء</button></div>`);
   m.classList.add("product-dialog");
+  const pieceSelect = $("#piece-type", m);
+  pieceSelect.onchange = () => {
+    $("#stock-unit", m).options[1].textContent = pieceLabel({pieceType:pieceSelect.value});
+  };
   const upd = () => {
     const c = Number($("#fc", m).value) || 0, pr = Number($("#fp", m).value) || 0, rt = Number(S.settings.rate) || 0;
     $("#fsd", m).innerHTML = rt
@@ -822,14 +827,14 @@ function productModal(p, bc = "", cat0 = "med") {
   $("#fok", m).onclick = async e => {
     const button=e.currentTarget;
     const name = $("#fn", m).value.trim(), barcode = $("#fb", m).value.trim(), pack=Number($("#pack",m).value),count=Number($("#fq",m).value),byStrip=$("#stock-unit",m).value==="strip";
-    if(!Number.isInteger(pack)||pack<1||pack>1000||!Number.isSafeInteger(count)||count<0||byStrip&&pack===1)return toast("راجع عدد الأشرطة ووحدة المخزون والكمية.");
+    if(!Number.isInteger(pack)||pack<1||pack>1000||!Number.isSafeInteger(count)||count<0||byStrip && pack===1 && pieceSelect.value==="strip") return toast("راجع عدد الوحدات في العلبة والكمية المدخلة.");
     const qty=count/(byStrip?pack:1);
-    if(lock){try{await runTransaction(db,async tx=>{const ref=doc(db,"products",p.id),snap=await tx.get(ref);if(!snap.exists()||snap.data().qty!==p.qty||packSize(snap.data())!==pack)throw Error("تغير المخزون. أعد فتح الصنف.");tx.update(ref,{qty});});m.close();}catch(e){toast(e.message);}return;}
+    if(lock){try{await runTransaction(db,async tx=>{const ref=doc(db,"products",p.id),snap=await tx.get(ref);if(!snap.exists()||snap.data().qty!==p.qty||packSize(snap.data())!==pack || pieceType(snap.data())!==pieceType(p))throw Error("تغير المخزون. أعد فتح الصنف.");tx.update(ref,{qty});});m.close();}catch(e){toast(e.message);}return;}
     if (!name) return toast("اكتب الاسم");
     if (barcode && S.products.some(x => x.barcode === barcode && catOf(x) === $("#fcat", m).value && x.id !== p?.id)) return toast("هذا الباركود مسجل لصنف آخر");
     const costS = Number($("#fc", m).value) || 0, priceS = Number($("#fp", m).value) || 0, rt = Number(S.settings.rate) || 0;
     if(dirty&&(!(rt>0)||!(costS>0)||!(priceS>0)))return toast("أدخل تكلفة وسعر بيع وسعر صرف أكبر من صفر.");
-    const data={name,barcode,stripsPerBox:pack,cat:$("#fcat",m).value,markup:Number($("#fm",m).value)||0,qty,expiry:$("#fe",m).value||""};
+    const data = {name,barcode,pieceType:pieceSelect.value,stripsPerBox:pack,cat:$("#fcat",m).value,markup:Number($("#fm",m).value)||0,qty,expiry:$("#fe",m).value||""};
     const scientificName = $("#scientific-name", m).value.trim();
     const previousScientificName = p?.scientificName || "";
     if (scientificName !== previousScientificName) data.scientificName = scientificName;
@@ -849,7 +854,8 @@ function productModal(p, bc = "", cat0 = "med") {
           if ("scientificName" in data && (prior.scientificName || "") !== previousScientificName && prior.scientificName !== scientificName)
             throw Error("تغيّر الاسم العلمي. افتح الصنف مجدداً لمراجعة التعديل.");
           if(dirty&&(prior.costUSD!==p.costUSD||prior.priceUSD!==p.priceUSD||prior.costSDG!==p.costSDG))throw Error("تغيرت تكلفة الصنف أو سعره. افتحه مجدداً.");
-          if(packSize(prior)!==packSize(p) || pack!==packSize(p)&&prior.qty%1)throw Error("راجع الرصيد الجزئي قبل تغيير حجم العلبة.");
+          if (pieceType(prior)!==pieceType(p)) throw Error("تغيّرت وحدة الصنف. افتحه مجدداً.");
+          if (packSize(prior)!==packSize(p) || pack!==packSize(p)&&prior.qty%1)throw Error("راجع الرصيد الجزئي قبل تغيير حجم العلبة.");
           if(prior.qty!==p.qty && qty!==Number(p.qty))throw Error("تغيّر المخزون. راجع الكمية الحالية.");
           const edits={...data,...prices};if(qty===Number(p.qty))delete edits.qty;
           tx.update(ref,edits);
@@ -863,7 +869,7 @@ function productModal(p, bc = "", cat0 = "med") {
 /* ============ لوحة المدير ============ */
 function receiveStock(product){
   const pack=packSize(product);
-  const m=modal(`<h3>توريد مشتريات · ${esc(product.name)}</h3><label>وحدة الشراء<select id="in-unit"><option value="box">علبة</option>${pack>1?'<option value="strip">شريط</option>':""}</select></label><label>الكمية المشتراة<input id="in-qty" type="number" min="1" step="1" value="1"></label><label>تكلفة وحدة الشراء بالجنيه<input id="in-price" type="number" min="0.01" step="0.01"></label><label>مرجع المورد (اختياري)<input maxlength="90" id="in-invoice"></label><p id="in-total"></p><button class="btn" id="in-save">تسجيل التوريد وزيادة المخزون</button> <button class="btn sec" id="in-close">إلغاء</button>`);
+  const m=modal(`<h3>توريد مشتريات · ${esc(product.name)}</h3><label>وحدة الشراء<select id="in-unit"><option value="box">علبة</option>${sellsPieces(product)?`<option value="strip">${pieceLabel(product)}</option>`:""}</select></label><label>الكمية المشتراة<input id="in-qty" type="number" min="1" step="1" value="1"></label><label>تكلفة وحدة الشراء بالجنيه<input id="in-price" type="number" min="0.01" step="0.01"></label><label>مرجع المورد (اختياري)<input maxlength="90" id="in-invoice"></label><p id="in-total"></p><button class="btn" id="in-save">تسجيل التوريد وزيادة المخزون</button> <button class="btn sec" id="in-close">إلغاء</button>`);
   const unit=$("#in-unit",m),qty=$("#in-qty",m),price=$("#in-price",m),save=$("#in-save",m);
   function draw(){ $("#in-total",m).textContent="تكلفة المشتريات "+formatFX(Number(qty.value)*Number(price.value))+" ج"; }
   function setPrice(){price.value=r2(costOf(product)/(unit.value==="strip"?pack:1));draw();}
@@ -877,11 +883,11 @@ function receiveStock(product){
       const ref=doc(db,"products",product.id);
       const [snap,cfg]=await Promise.all([tx.get(ref),tx.get(doc(db,"settings","main"))]);
       const p=snap.data(),settings=cfg.data(),rate=Number(settings.rate),size=packSize(p);
-      if(!p||auth.currentUser?.uid!==uid||!scopedCategory(catOf(p),accountTill(S.profile,settings.deliveryUid))||size!==pack||!(rate>0))throw Error("راجع حساب الكاشير وحجم العلبة وسعر الصرف.");
+      if(!p||auth.currentUser?.uid!==uid||!scopedCategory(catOf(p),accountTill(S.profile,settings.deliveryUid))||size!==pack || pieceType(p)!==pieceType(product) ||!(rate>0))throw Error("راجع حساب الكاشير وحجم العلبة وسعر الصرف.");
       const strips=n*(u==="strip"?1:size),stock=Math.round(Number(p.qty)*size),boxCost=amount*(u==="strip"?size:1);
       if(!Number.isSafeInteger(stock+strips)||stock<0)throw Error("راجع رصيد المخزون قبل التوريد.");
       const basis=entryRecord(boxCost,null,rate,calendarDate());
-      tx.set(receipt,{uid,product:product.id,cat:p.cat,unit:u,qty:n,unitCost:amount,total:n*amount,pack:size,rate,day:calendarDate(),reference:invoice,createdAt:serverTimestamp()});
+      tx.set(receipt,{uid,product:product.id,cat:p.cat,unit:u,pieceType:pieceType(p),qty:n,unitCost:amount,total:n*amount,pack:size,rate,day:calendarDate(),reference:invoice,createdAt:serverTimestamp()});
       tx.update(ref,{qty:(stock+strips)/size,purchaseBasis:basis,costSDG:boxCost,costUSD:basis.costUSD,lastPurchase:receipt.id});
     });m.close();toast("تم تسجيل المشتريات وتحديث المخزون.");}catch(e){toast(e.code==="permission-denied"?"يلزم تفعيل صلاحية التوريد في قواعد الصيدلية.":e.message);}finally{save.disabled=false;}
   };

@@ -40,3 +40,17 @@ test("manager baskets retain the original channel and mixed invoices report only
   assert.equal(saleTill([d,m]),"mixed");
   assert.deepEqual(deliveryShare({items:[d,m],total:450}),{total:360,profit:160});
 });
+test("injections and syrup bottles use their configured pack count, including single bottles",()=>{
+  for (const [pieceType,label,pack] of [["injection","حقنة",5],["syrup","شراب",1]]) {
+    const product={...p,pieceType,stripsPerBox:pack};
+    const line={id:p.id,qty:1,unit:"strip"};
+    const quote=quoteCart([line],()=>product,{rate:100,round:1},0,"2026-12-04");
+    assert.equal(quote.reason,"");
+    assert.equal(quote.total,300/pack);
+    assert.equal(quote.lines[0].pieceType,pieceType);
+    const qty=stockAfter([line],()=>product).get(p.id);
+    assert.equal(qty,2-1/pack);
+    assert.ok(stockLabel({...product,qty}).endsWith(label));
+    assert.throws(()=>stockAfter([{...line,qty:2*pack+1}],()=>product),/المخزون/);
+  }
+});
