@@ -40,8 +40,8 @@ test("manager baskets retain the original channel and mixed invoices report only
   assert.equal(saleTill([d,m]),"mixed");
   assert.deepEqual(deliveryShare({items:[d,m],total:450}),{total:360,profit:160});
 });
-test("injections and syrup bottles use their configured pack count, including single bottles",()=>{
-  for (const [pieceType,label,pack] of [["injection","حقنة",5],["syrup","شراب",1]]) {
+test("individual product units use their configured pack count, including single containers",()=>{
+  for (const [pieceType,label,pack] of [["injection","حقنة",5],["syrup","شراب",1],["drops","قطرة",1],["cream","كريم",4]]) {
     const product={...p,pieceType,stripsPerBox:pack};
     const line={id:p.id,qty:1,unit:"strip"};
     const quote=quoteCart([line],()=>product,{rate:100,round:1},0,"2026-12-04");

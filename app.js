@@ -1,6 +1,6 @@
 import {reverseSale} from "./invoice-return.js";
 import {salesPushAPI,salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts,restorePersonalAlerts} from "./sale-alerts.js";
-import {availableUnits, pieceType, pieceLabel, sellsPieces, packSize, stockAfter, stockLabel, scopedCategory, accountTill, saleTill, deliveryShare} from "./till-units.js";
+import {availableUnits, pieceTypes, pieceType, pieceLabel, sellsPieces, packSize, stockAfter, stockLabel, scopedCategory, accountTill, saleTill, deliveryShare} from "./till-units.js";
 import {activePrice, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
@@ -799,16 +799,26 @@ function productModal(p, bc = "", cat0 = "med") {
   <div><label>نسبة الربح %</label><input id="fm" type="number" step="0.1" inputmode="decimal" value="${initM}" ${lock ? "disabled" : ""}></div>
   <div><label>سعر بيع العلبة (ج)</label><input id="fp" type="number" step="0.01" inputmode="decimal" value="${pr0}" ${lock ? "disabled" : ""}></div></div>
   <p id="fsd" style="color:var(--p);font-weight:bold;margin:6px 0;font-size:14px"></p>
-  <label for="piece-type">الوحدة داخل العلبة</label><select id="piece-type" ${lock?"disabled":""}>${["strip","injection","syrup"].map(type=>`<option value="${type}" ${pieceType(p)===type?"selected":""}>${pieceLabel({pieceType:type})}</option>`).join("")}</select>
+  <label for="piece-type">الوحدة داخل العلبة</label><select id="piece-type" ${lock?"disabled":""}>${pieceTypes.map(type=>`<option value="${type}" ${pieceType(p)===type?"selected":""}>${pieceLabel({pieceType:type})}</option>`).join("")}</select>
   <label for="pack">عدد الوحدات في العلبة</label><input id="pack" type="number" min="1" max="1000" step="1" value="${packSize(p)}" ${lock?"disabled":""}>
-  <label>وحدة إدخال رصيد المخزون</label><select id="stock-unit"><option value="box">علبة</option><option value="strip" ${p&&p.qty%1?"selected":""}>${pieceLabel(p)}</option></select>
-  <div class="row"><div><label>رصيد المخزون</label><input id="fq" type="number" min="0" step="1" inputmode="numeric" value="${p&&p.qty%1?Math.round(p.qty*packSize(p)):p?.qty??""}"></div>
+  <label>وحدة إدخال رصيد المخزون</label><select id="stock-unit"><option value="box" selected>علبة</option>${pieceTypes.map(type=>`<option value="${type}" ${lock && type!==pieceType(p)?"disabled":""}>${pieceLabel({pieceType:type})}</option>`).join("")}</select>
+  <div class="row"><div><label>رصيد المخزون</label><input id="fq" type="number" min="0" step="any" inputmode="decimal" value="${p?.qty ?? ""}"></div>
   <div><label>تاريخ الانتهاء</label><input id="fe" type="date" value="${p?.expiry || ""}" ${lock ? "disabled" : ""}></div></div>
   <div class="row" style="margin-top:12px"><button class="btn" id="fok">حفظ</button>${p?'<button class="btn sec" id="receive">توريد مشتريات</button>':""}${p && adm ? `<button class="btn danger" id="fdel">حذف</button>` : ""}<button class="btn sec" id="fx">إلغاء</button></div>`);
   m.classList.add("product-dialog");
   const pieceSelect = $("#piece-type", m);
+  const stockUnit = $("#stock-unit", m), stockCount = $("#fq", m);
+  let countEdited = false;
+  stockCount.oninput = () => { countEdited = true; };
+  stockUnit.onchange = () => {
+    const inBoxes = stockUnit.value === "box";
+    if (!inBoxes) pieceSelect.value = stockUnit.value;
+    stockCount.step = inBoxes ? "any" : "1";
+    stockCount.inputMode = inBoxes ? "decimal" : "numeric";
+    if (p && !countEdited) stockCount.value = inBoxes ? p.qty : Math.round(p.qty * packSize(p));
+  };
   pieceSelect.onchange = () => {
-    $("#stock-unit", m).options[1].textContent = pieceLabel({pieceType:pieceSelect.value});
+    if (stockUnit.value !== "box") stockUnit.value = pieceSelect.value;
   };
   const upd = () => {
     const c = Number($("#fc", m).value) || 0, pr = Number($("#fp", m).value) || 0, rt = Number(S.settings.rate) || 0;
@@ -826,9 +836,15 @@ function productModal(p, bc = "", cat0 = "med") {
   if(p)$("#receive",m).onclick=()=>{m.close();receiveStock(p);};
   $("#fok", m).onclick = async e => {
     const button=e.currentTarget;
-    const name = $("#fn", m).value.trim(), barcode = $("#fb", m).value.trim(), pack=Number($("#pack",m).value),count=Number($("#fq",m).value),byStrip=$("#stock-unit",m).value==="strip";
-    if(!Number.isInteger(pack)||pack<1||pack>1000||!Number.isSafeInteger(count)||count<0||byStrip && pack===1 && pieceSelect.value==="strip") return toast("راجع عدد الوحدات في العلبة والكمية المدخلة.");
-    const qty=count/(byStrip?pack:1);
+    const name = $("#fn", m).value.trim(), barcode = $("#fb", m).value.trim(), pack=Number($("#pack",m).value),count=Number($("#fq",m).value);
+    const inBoxes = stockUnit.value === "box";
+    const rawUnits = inBoxes ? count * pack : count;
+    const wholeUnits = Math.round(rawUnits);
+    if (!Number.isInteger(pack) || pack < 1 || pack > 1000 || stockCount.validity.badInput ||
+        count < 0 || !Number.isSafeInteger(wholeUnits) || Math.abs(rawUnits-wholeUnits) > 0.000001 ||
+        (!inBoxes && (!Number.isInteger(count) || stockUnit.value !== pieceSelect.value)))
+      return toast("راجع عدد الوحدات في العلبة والكمية المدخلة.");
+    const qty = p && !countEdited && pack===packSize(p) ? p.qty : wholeUnits / pack;
     if(lock){try{await runTransaction(db,async tx=>{const ref=doc(db,"products",p.id),snap=await tx.get(ref);if(!snap.exists()||snap.data().qty!==p.qty||packSize(snap.data())!==pack || pieceType(snap.data())!==pieceType(p))throw Error("تغير المخزون. أعد فتح الصنف.");tx.update(ref,{qty});});m.close();}catch(e){toast(e.message);}return;}
     if (!name) return toast("اكتب الاسم");
     if (barcode && S.products.some(x => x.barcode === barcode && catOf(x) === $("#fcat", m).value && x.id !== p?.id)) return toast("هذا الباركود مسجل لصنف آخر");

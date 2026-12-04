@@ -1,5 +1,6 @@
 export const packSize = p => Number.isInteger(p?.stripsPerBox) && p.stripsPerBox > 0 ? p.stripsPerBox : 1;
-const pieceLabels = new Map([["strip", "شريط"], ["injection", "حقنة"], ["syrup", "شراب"]]);
+const pieceLabels = new Map([["strip", "شريط"], ["injection", "حقنة"], ["syrup", "شراب"], ["drops", "قطرة"], ["cream", "كريم"]]);
+export const pieceTypes = [...pieceLabels.keys()];
 export function pieceType(p) {
   return pieceLabels.has(p?.pieceType) ? p.pieceType : "strip";
 }
