@@ -347,6 +347,22 @@ function rateModal(auto) {
 
 /* ============ الكاشير ============ */
 
+function foldCatalogText(value) {
+  return String(value ?? "").normalize("NFKC").toLowerCase()
+    .replace(/[\u0640\u064B-\u065F\u0670]/g, "").replace(/[أإآٱ]/g, "ا")
+    .trim().replace(/\s+/g, " ");
+}
+
+function matchesProductName(product, term) {
+  return !!term && (foldCatalogText(product.name).includes(term) ||
+    foldCatalogText(product.scientificName).includes(term));
+}
+
+function scientificNameLine(product) {
+  if (!product.scientificName) return "";
+  return `<small class="scientific-name"><bdi>${esc(product.scientificName)}</bdi></small>`;
+}
+
 // Add more matches inside the five-row viewport as the cashier scrolls.
 function catalogList(element, renderRow, choose, empty) {
   let rows = [], count = 0, query;
@@ -368,8 +384,9 @@ function catalogList(element, renderRow, choose, empty) {
     if (row && element.contains(row)) choose(row.dataset.id);
   };
   return (all, search) => {
-    const matches = search ? all.filter(p =>
-      String(p.name || "").toLowerCase().includes(search) || String(p.barcode || "").includes(search)) : all;
+    const term = foldCatalogText(search);
+    const matches = search ? all.filter(p => matchesProductName(p, term) ||
+      String(p.barcode || "").toLowerCase().includes(search)) : all;
     sequence = new Map(all.map((p,index)=>[p.id,index+1]));
     const available = all.filter(p=>Number(p.qty)>0).length;
     summary.textContent = "عدد الأصناف: "+all.length+" • المتوفر: "+available+
@@ -388,7 +405,7 @@ function catalogList(element, renderRow, choose, empty) {
 function viewPOS() {
   const desk = S, till = S.till;
   $("#main").inert=checkingOut;
-  $("#main").innerHTML = `${till==="delivery"?'<section class="dispatch-title"><b>مكتب الدليفري</b><span>تجهيز طلب جديد</span></section>':""}<div class="pos"><section class="card"><div class="row"><input id="q" placeholder="${till==="delivery"?"ابحث في مخزون الدليفري أو امسح الباركود":isAdmin()?"ابحث في كل الأصناف أو امسح الباركود":"ابحث في الأدوية والكوزمتك أو امسح الباركود"}" autocomplete="off"><button class="btn" id="cam">📷</button></div><button class="btn sec sm" id="lost-sale" style="margin-top:6px">تسجيل طلب لم يكتمل</button><div id="res" class="list catalog-scroll" tabindex="0" aria-label="نتائج البحث" style="margin-top:6px"></div></section>
+  $("#main").innerHTML = `${till==="delivery"?'<section class="dispatch-title"><b>مكتب الدليفري</b><span>تجهيز طلب جديد</span></section>':""}<div class="pos"><section class="card"><div class="row"><input id="q" placeholder="ابحث بالاسم التجاري أو العلمي أو الباركود" autocomplete="off"><button class="btn" id="cam">📷</button></div><button class="btn sec sm" id="lost-sale" style="margin-top:6px">تسجيل طلب لم يكتمل</button><div id="res" class="list catalog-scroll" tabindex="0" aria-label="نتائج البحث" style="margin-top:6px"></div></section>
   <section class="card"><h3>الفاتورة</h3><div id="cart"></div>
   <div class="row"><div><label>خصم (ج)</label><input id="disc" type="number" min="0" step="0.01" inputmode="decimal" value="0"></div>
   <div><label>الدفع</label><select id="pay"><option value="transfer">تحويل</option><option value="cash">نقدي</option><option value="credit">آجل (دين)</option></select></div></div>
@@ -399,7 +416,7 @@ function viewPOS() {
   const showResults = catalogList($("#res"), (p, number) => {
       const dl = p.expiry ? daysLeft(p.expiry) : 999;
       const paused=p.agentOffer?.until>=calendarDate()&&!activePrice(p,S.settings,calendarDate()).offer;
-      return `<div data-id="${p.id}"><span><span class="item-number">${number}.</span> ${CATS[catOf(p)].icon} ${esc(p.name)}<small>${isAdmin() ? CATS[catOf(p)].label+" • " : ""}${p.barcode ? esc(p.barcode) + " • " : ""}مخزون: ${stockLabel(p)}${paused?" • العرض معلّق، السعر المعروض عادي":""}${dl <= (S.settings.warnDays || 60) ? ` <span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : "ينتهي بعد " + dl + " يوم"}</span>` : ""}</small></span><b>${nf(priceSDG(p))} ج</b></div>`;
+      return `<div data-id="${p.id}"><span><span class="item-number">${number}.</span> ${CATS[catOf(p)].icon} ${esc(p.name)}${scientificNameLine(p)}<small>${isAdmin() ? CATS[catOf(p)].label+" • " : ""}${p.barcode ? esc(p.barcode) + " • " : ""}مخزون: ${stockLabel(p)}${paused?" • العرض معلّق، السعر المعروض عادي":""}${dl <= (S.settings.warnDays || 60) ? ` <span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : "ينتهي بعد " + dl + " يوم"}</span>` : ""}</small></span><b>${nf(priceSDG(p))} ج</b></div>`;
     }, id => addToCart(id), "لا نتائج");
   const results = () => {
     const t = q.value.trim().toLowerCase();
@@ -474,9 +491,10 @@ function viewPOS() {
   };
   q.oninput = results;
   const selectProduct = (value, barcodeOnly) => {
+    const term = foldCatalogText(value);
     const exact = desk.products.filter(p => p.barcode === value);
     const matches = exact.length || barcodeOnly ? exact :
-      desk.products.filter(p => p.name.toLowerCase().includes(value.toLowerCase()));
+      desk.products.filter(p => matchesProductName(p, term));
     if (matches.length === 1) { addToCart(matches[0].id); q.value = ""; }
     else { q.value = value; toast(matches.length ? "اختر الصنف والقسم من النتائج." : "الصنف غير موجود"); }
     results();
@@ -756,8 +774,8 @@ async function scan(cb) {
 /* ============ الأصناف ============ */
 function viewProducts(cat = "med") {
   const C = CATS[cat];
-  $("#main").innerHTML = `<div class="card"><h3 style="margin:0 0 8px">${C.icon} ${C.label}</h3><div class="row"><input id="pq" placeholder="بحث في ${C.label} بالاسم أو الباركود"><button class="btn" id="pc">📷</button><button class="btn" id="pa">+ صنف</button></div><div id="pl" class="list catalog-scroll" tabindex="0" aria-label="قائمة الأصناف" style="margin-top:6px"></div></div>`;
-  const showProducts=catalogList($("#pl"), (p, number) =>{ const dl = p.expiry ? daysLeft(p.expiry) : 999; return `<div data-id="${p.id}"><span><span class="item-number">${number}.</span> ${esc(p.name)}<small>${esc(p.barcode || "بدون باركود")} • مخزون ${stockLabel(p)}${p.expiry ? " • صلاحية " + p.expiry : ""} ${dl <= (S.settings.warnDays || 60) ? `<span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : dl + " يوم"}</span>` : ""}</small></span><span style="text-align:left"><b>${nf(priceSDG(p))} ج</b><small>${r2(toUSD(priceSDG(p)))}$</small></span></div>`; }, id=>productModal(S.products.find(p=>p.id===id)), "لا أصناف في "+C.label);
+  $("#main").innerHTML = `<div class="card"><h3 style="margin:0 0 8px">${C.icon} ${C.label}</h3><div class="row"><input id="pq" placeholder="ابحث بالاسم التجاري أو العلمي أو الباركود"><button class="btn" id="pc">📷</button><button class="btn" id="pa">+ صنف</button></div><div id="pl" class="list catalog-scroll" tabindex="0" aria-label="قائمة الأصناف" style="margin-top:6px"></div></div>`;
+  const showProducts=catalogList($("#pl"), (p, number) =>{ const dl = p.expiry ? daysLeft(p.expiry) : 999; return `<div data-id="${p.id}"><span><span class="item-number">${number}.</span> ${esc(p.name)}${scientificNameLine(p)}<small>${esc(p.barcode || "بدون باركود")} • مخزون ${stockLabel(p)}${p.expiry ? " • صلاحية " + p.expiry : ""} ${dl <= (S.settings.warnDays || 60) ? `<span class="tag ${dl < 0 ? "red" : "org"}">${dl < 0 ? "منتهي" : dl + " يوم"}</span>` : ""}</small></span><span style="text-align:left"><b>${nf(priceSDG(p))} ج</b><small>${r2(toUSD(priceSDG(p)))}$</small></span></div>`; }, id=>productModal(S.products.find(p=>p.id===id)), "لا أصناف في "+C.label);
   const draw = () => {
     const t = $("#pq").value.trim().toLowerCase();
     showProducts(S.products.filter(p=>catOf(p)===cat), t);
@@ -774,7 +792,8 @@ function productModal(p, bc = "", cat0 = "med") {
   let dirty = !p; // لا نعيد حساب الدولار إن لم تتغير التكلفة/السعر
   const m = modal(`<h3>${p ? "تعديل صنف" : "صنف جديد"}</h3>${lock ? `<p style="font-size:13px;color:var(--mut)">الصيدلي يستطيع تعديل الكمية فقط.</p>` : ""}
   <label>القسم</label><select id="fcat" ${lock ? "disabled" : ""}>${Object.entries(CATS).filter(([k])=>scopedCategory(k,S.till)).map(([k, v]) => `<option value="${k}" ${k === cat ? "selected" : ""}>${v.icon} ${v.label}</option>`).join("")}</select>
-  <label>الاسم</label><input id="fn" value="${esc(p?.name)}" ${lock ? "disabled" : ""}>
+  <label for="fn">الاسم التجاري</label><input id="fn" value="${esc(p?.name)}" ${lock ? "disabled" : ""}>
+  <label for="scientific-name">الاسم العلمي (اختياري)</label><input id="scientific-name" dir="auto" value="${esc(p?.scientificName)}" ${lock ? "disabled" : ""}>
   <label>الباركود</label><div class="row"><input id="fb" value="${esc(p?.barcode || bc)}" ${lock ? "disabled" : ""}>${lock ? "" : `<button class="btn sec" id="fs">📷</button>`}</div>
   <div class="row"><div><label>تكلفة العلبة (ج)</label><input id="fc" type="number" step="0.01" inputmode="decimal" value="${c0}" ${lock ? "disabled" : ""}></div>
   <div><label>نسبة الربح %</label><input id="fm" type="number" step="0.1" inputmode="decimal" value="${initM}" ${lock ? "disabled" : ""}></div>
@@ -811,6 +830,9 @@ function productModal(p, bc = "", cat0 = "med") {
     const costS = Number($("#fc", m).value) || 0, priceS = Number($("#fp", m).value) || 0, rt = Number(S.settings.rate) || 0;
     if(dirty&&(!(rt>0)||!(costS>0)||!(priceS>0)))return toast("أدخل تكلفة وسعر بيع وسعر صرف أكبر من صفر.");
     const data={name,barcode,stripsPerBox:pack,cat:$("#fcat",m).value,markup:Number($("#fm",m).value)||0,qty,expiry:$("#fe",m).value||""};
+    const scientificName = $("#scientific-name", m).value.trim();
+    const previousScientificName = p?.scientificName || "";
+    if (scientificName !== previousScientificName) data.scientificName = scientificName;
     const ref=p?doc(db,"products",p.id):doc(collection(db,"products"));
     button.disabled=true;
     try{
@@ -824,6 +846,8 @@ function productModal(p, bc = "", cat0 = "med") {
           const old=await tx.get(ref);
           if(!old.exists())throw Error("تم حذف الصنف.");
           const prior=old.data();
+          if ("scientificName" in data && (prior.scientificName || "") !== previousScientificName && prior.scientificName !== scientificName)
+            throw Error("تغيّر الاسم العلمي. افتح الصنف مجدداً لمراجعة التعديل.");
           if(dirty&&(prior.costUSD!==p.costUSD||prior.priceUSD!==p.priceUSD||prior.costSDG!==p.costSDG))throw Error("تغيرت تكلفة الصنف أو سعره. افتحه مجدداً.");
           if(packSize(prior)!==packSize(p) || pack!==packSize(p)&&prior.qty%1)throw Error("راجع الرصيد الجزئي قبل تغيير حجم العلبة.");
           if(prior.qty!==p.qty && qty!==Number(p.qty))throw Error("تغيّر المخزون. راجع الكمية الحالية.");
