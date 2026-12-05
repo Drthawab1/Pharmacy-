@@ -1,7 +1,7 @@
 import {reverseSale} from "./invoice-return.js";
 import {salesPushAPI,salesAlerts,markPushOwner,stopSalesAlerts,keepAlertsOnLogout,resumeSalesAlerts,restorePersonalAlerts} from "./sale-alerts.js";
 import {availableUnits, pieceTypes, pieceType, pieceLabel, sellsPieces, packSize, stockAfter, stockLabel, scopedCategory, accountTill, saleTill, deliveryShare} from "./till-units.js";
-import {activePrice, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
+import {activePrice, rateUpdate, purchaseCost, baseAt, entryRecord, exposure, formatFX, quoteCart} from "./fx-risk.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, getDoc, getDocsFromServer, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, orderBy, serverTimestamp, increment, writeBatch, limit, runTransaction } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
@@ -102,7 +102,7 @@ const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
 /* الإدخال بالجنيه ويُحفظ مقابله بالدولار بسعر يوم الإدخال؛ سعر البيع = الدولار × سعر اليوم فيتحرك مع تغيّر الدولار */
 const p6 = v => Math.round((Number(v) || 0) * 1e6) / 1e6;
 const basePrice = p => baseAt(p,S.settings);
-const costOf = p => (Number(p.costUSD) > 0 && Number(S.settings.rate) > 0) ? Number(p.costUSD) * Number(S.settings.rate) : (Number(p.costSDG) || 0);
+const costOf = p => purchaseCost(p,S.settings);
 const priceSDG = p => activePrice(p,S.settings,calendarDate()).price;
 let checkingOut = false;
 let agentView = null;
@@ -339,8 +339,21 @@ function rateModal(auto) {
   $("#rc", m).onclick = m.close;
   $("#rs", m).onclick = async () => {
     const v = Number($("#rv", m).value); if (!(v > 0)) return toast("أدخل رقماً صحيحاً");
-    await setDoc(doc(db, "settings", "main"), { rate: v, rateDay: ymd(new Date()), rateBy: S.profile.name, rateAt: serverTimestamp() }, { merge: true });
-    addDoc(collection(db, "rateHistory"), { rate: v, by: S.profile.name, at: serverTimestamp() });
+    const button = $("#rs", m);
+    button.disabled = true;
+    try {
+      const ref = doc(db, "settings", "main");
+      const history = doc(collection(db, "rateHistory"));
+      await runTransaction(db, async tx => {
+        const snap = await tx.get(ref);
+        const changes = rateUpdate(snap.data() || {}, v);
+        tx.set(ref, {...changes, rateDay:ymd(new Date()), rateBy:S.profile.name, rateAt:serverTimestamp()}, {merge:true});
+        tx.set(history, {rate:v, by:S.profile.name, at:serverTimestamp()});
+      });
+    } catch (err) {
+      toast("تعذّر حفظ سعر الصرف. حاول مجدداً.");
+      return;
+    } finally { button.disabled = false; }
     m.close(); toast("تم تحديث الأسعار");
   };
 }
@@ -547,7 +560,7 @@ async function checkout(desk, till) {
         throw Error("تغيّر سعر صنف أثناء البيع. راجع السعر الجديد ثم أكّد الفاتورة.");
       const items=checked.lines.map(l=>{
         const p=inventory.get(l.id);
-        const cost=Number(p.costUSD)>0?Number(p.costUSD)*Number(settings.rate):Number(p.costSDG);
+        const cost = purchaseCost(p,settings);
         return {id:l.id,name:l.name+" ("+(l.unit==="strip"?pieceLabel(p):"علبة")+")",productName:l.name,cat:catOf(p),qty:l.qty,unit:l.unit, pieceType:l.pieceType,stripsPerBox:l.pack,stockBoxes:l.stockBoxes,price:l.price,cost:cost/(l.unit==="strip"?l.pack:1),
           protectedCost:l.fx.floor,minimumNet:l.minimum,...(l.offer?{offerId:l.offer.id,basePrice:l.base}:{})};
       });
@@ -823,7 +836,7 @@ function productModal(p, bc = "", cat0 = "med") {
   const upd = () => {
     const c = Number($("#fc", m).value) || 0, pr = Number($("#fp", m).value) || 0, rt = Number(S.settings.rate) || 0;
     $("#fsd", m).innerHTML = rt
-      ? `بالدولار (1$ = ${nf(rt)} ج): التكلفة <b>$${r2(c / rt)}</b> • البيع <b>$${r2(pr / rt)}</b>` + (c > 0 && pr > 0 ? `<br>ربح الوحدة: ${nf(pr - c)} ج (${((pr / c - 1) * 100).toFixed(1)}%)` : "") + `<br><small style="font-weight:normal;color:var(--mut)">سعر البيع يتحرك تلقائياً مع سعر الدولار اليومي</small>`
+      ? `بالدولار (1$ = ${nf(rt)} ج): التكلفة <b>$${r2(c / rt)}</b> • البيع <b>$${r2(pr / rt)}</b>` + (c > 0 && pr > 0 ? `<br>ربح الوحدة: ${nf(pr - c)} ج (${((pr / c - 1) * 100).toFixed(1)}%)` : "") + `<br><small style="font-weight:normal;color:var(--mut)">سعر البيع يرتفع مع زيادة الصرف ويحتفظ بالزيادة عند انخفاضه</small>`
       : "⚠ أدخل سعر الدولار ليظهر المقابل بالدولار";
   };
   const fromMarkup = () => { const c = Number($("#fc", m).value); if (c > 0 && $("#fm", m).value !== "") { const x = c * (1 + Number($("#fm", m).value) / 100); $("#fp", m).value = roundTo(x) || r2(x); } upd(); };
@@ -861,7 +874,7 @@ function productModal(p, bc = "", cat0 = "med") {
         const cfg=await tx.get(doc(db,"settings","main"));
         if(dirty&&Number(cfg.data()?.rate)!==rt)throw Error("تغيّر سعر الدولار. أعد فتح الصنف لمراجعة الأرقام.");
         const record=dirty?entryRecord(costS,priceS,rt,calendarDate()):null;
-        const prices=dirty?{priceUSD:record.priceUSD}:{};
+        const prices=dirty?{priceUSD:record.priceUSD, priceAnchorSDG:priceS, priceRateEpoch:cfg.data()?.priceRateSeq || 0}:{};
         if(costChanged)Object.assign(prices,{costUSD:record.costUSD,costSDG:costS,purchaseBasis:record});
         if(p){
           const old=await tx.get(ref);
@@ -1185,7 +1198,7 @@ function viewSettings() {
       const b = writeBatch(db);
       l.slice(i, i + 400).forEach(p => {
         const c = catOf(p), cu = Number(p.costUSD) > 0 ? Number(p.costUSD) : costOf(p) / rt;
-        b.update(doc(db, "products", p.id), { cat: c, markup: mk[c], priceUSD: p6(cu * (1 + mk[c] / 100)) });
+        b.update(doc(db, "products", p.id), { cat: c, markup: mk[c], priceUSD: p6(cu * (1 + mk[c] / 100)), priceAnchorSDG:r2(cu * rt * (1 + mk[c] / 100)), priceRateEpoch:S.settings.priceRateSeq || 0 });
       });
       await b.commit();
     }

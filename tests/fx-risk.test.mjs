@@ -43,3 +43,21 @@ test("Manager's offer question reflects the same product and FX checks as checko
   assert.match(managerInstructions({...product,agentOffer:null},cfg,10,10,day),/هل نعتمد عرض كريم/);
   assert.doesNotMatch(managerInstructions({...product,firstEntry:null},cfg,10,10,day),/هل نعتمد/);
 });
+
+test("Antiver holds the entered SDG price and later FX gains across rate declines",async()=>{
+  const {rateUpdate,baseAt,purchaseCost}=await import("../fx-risk.js");
+  const firstEntry=entryRecord(2100,2800,12500,day);
+  const p={firstEntry,priceUSD:firstEntry.priceUSD,costUSD:firstEntry.costUSD};
+  let s={rate:12500,round:1};
+  for(const [rate,expected] of [[12250,2800],[13000,2912],[12000,2912],[12500,2912]]){
+    s={...s,...rateUpdate(s,rate)};
+    assert.equal(baseAt(p,s),expected);
+    assert.equal(purchaseCost(p,s),2100);
+  }
+  const newer={priceUSD:2800/s.rate,priceAnchorSDG:2800,priceRateEpoch:s.priceRateSeq};
+  assert.equal(baseAt(newer,s),2800);
+  s={...s,...rateUpdate(s,12750)};
+  assert.equal(baseAt(newer,s),2856);
+  assert.equal(baseAt(p,s),2912);
+  assert.equal(baseAt({priceUSD:2802/12500,firstEntry:{priceSDG:2802}}, {rate:12500,round:50}),2802);
+});

@@ -9,10 +9,43 @@ export function entryRecord(costSDG,priceSDG,rate,day){
   if (![costSDG,rate].every(positive) || priceSDG!==null && !positive(priceSDG))throw Error("أدخل التكلفة وسعر الصرف الموثقين.");
   return {costSDG,priceSDG,rate,costUSD:costSDG/rate,priceUSD:priceSDG===null?null:priceSDG/rate,day};
 }
-export function baseAt(p,settings){
-  const rate=Number(settings.rate), round=Number(settings.round)||1;
-  return positive(p.priceUSD)&&positive(rate)?Math.round(Number(p.priceUSD)*rate/round)*round:Number(p.priceSDG)||0;
+// Keep the highest rate since each product's price was set. A later, higher
+// observation supersedes older, lower points for every possible starting epoch.
+export function rateUpdate(settings, nextRate) {
+  const previous = Number(settings.rate) || 0;
+  const seq = Number(settings.priceRateSeq) || 0;
+  if (previous === nextRate) return {rate: nextRate};
+  const peaks = [...(settings.priceRatePeaks || [])];
+  function remember(rate, epoch) {
+    if (!(rate > 0)) return;
+    while (peaks.length && peaks[peaks.length - 1].rate <= rate) peaks.pop();
+    peaks.push({rate, epoch});
+  }
+  remember(previous, seq);
+  remember(nextRate, seq + 1);
+  return {rate: nextRate, priceRateSeq: seq + 1, priceRatePeaks: peaks};
 }
+
+export function baseAt(p,settings){
+  const usd = Number(p.priceUSD);
+  const original = Number(p.firstEntry?.priceSDG) || 0;
+  const floor = Math.max(original, Number(p.priceSDG) || 0, Number(p.priceAnchorSDG) || 0);
+  if (!positive(usd)) return floor;
+  const epoch = p.priceRateEpoch ?? -1;
+  const peak = (settings.priceRatePeaks || []).find(point => point.epoch > epoch);
+  const rate = Math.max(Number(settings.rate) || 0, Number(peak?.rate) || 0);
+  const converted = usd * rate;
+  if (converted <= floor + 0.000001) return floor;
+  const step = Number(settings.round) || 1;
+  return Math.max(floor, Math.round(converted / step) * step);
+}
+
+export function purchaseCost(p, settings) {
+  for (const value of [p.purchaseBasis?.costSDG, p.costSDG, p.firstEntry?.costSDG])
+    if (positive(value)) return Number(value);
+  return (Number(p.costUSD) || 0) * (Number(settings.rate) || 0);
+}
+
 export function exposure(p,settings){
   const first=p.firstEntry, basis=p.purchaseBasis;
   const usd=Math.max(Number(p.costUSD)||0,Number(basis?.costUSD)||0,Number(first?.costUSD)||0);
